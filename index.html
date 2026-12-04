@@ -1,3 +1,11 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#101a22">
 <title>Kubomir</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -22,6 +30,7 @@
 html, body { height: 100%; }
 [hidden] { display: none !important; }
 body {
+    margin: 0;
     background: var(--bg);
     color: var(--ink);
     font-family: var(--font-body);
@@ -331,11 +340,96 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 640px) {
     .inv-body { grid-template-columns: minmax(0, 1fr); }
 }
+.keys > div { display: contents; }
+body.touch .kbd-only, body:not(.touch) .touch-only { display: none; }
+.inv-close {
+    margin-left: auto; padding: 8px 14px; font-size: 13px;
+    background: rgba(255, 255, 255, 0.06);
+}
+
+/* Touch controls: a joystick that appears under the left thumb, action buttons on the right */
+html, body { overscroll-behavior: none; -webkit-touch-callout: none; }
+#game canvas, #touch { touch-action: none; }
+#touch { position: fixed; inset: 0; pointer-events: none; }
+#stick-zone {
+    position: absolute; left: 0; bottom: 0; width: 42%; height: 62%;
+    pointer-events: auto;
+}
+.stick {
+    position: absolute; width: 124px; height: 124px; margin: -62px 0 0 -62px;
+    border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.28);
+    background: rgba(14, 22, 30, 0.28); pointer-events: none;
+    left: calc(max(16px, env(safe-area-inset-left, 0px)) + 78px);
+    top: calc(100% - 150px - env(safe-area-inset-bottom, 0px));
+    opacity: 0.55; transition: opacity 0.15s;
+}
+.stick.on { opacity: 1; transition: none; }
+.stick i {
+    position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px 0 0 -27px;
+    border-radius: 50%; background: rgba(238, 243, 239, 0.55); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+.stick.sprint i { background: var(--accent); }
+.tb {
+    position: absolute; pointer-events: auto;
+    display: grid; place-items: center; padding: 0;
+    width: 60px; height: 60px; border-radius: 50%;
+    background: rgba(14, 22, 30, 0.5); border: 2px solid rgba(255, 255, 255, 0.28);
+    color: var(--ink); -webkit-tap-highlight-color: transparent;
+}
+.tb svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.tb.down { background: rgba(240, 178, 62, 0.4); border-color: var(--accent); }
+.tb.on { border-color: var(--accent); color: var(--accent); }
+.tb.small { width: 46px; height: 46px; border-radius: 12px; }
+.tb.small svg { width: 22px; height: 22px; }
+#t-jump { right: calc(max(16px, env(safe-area-inset-right, 0px)) + 4px); bottom: calc(22px + env(safe-area-inset-bottom, 0px)); width: 72px; height: 72px; }
+#t-down { right: calc(max(16px, env(safe-area-inset-right, 0px)) + 88px); bottom: calc(70px + env(safe-area-inset-bottom, 0px)); }
+#t-mine { right: calc(max(16px, env(safe-area-inset-right, 0px)) + 10px); bottom: calc(108px + env(safe-area-inset-bottom, 0px)); }
+#t-use { right: calc(max(16px, env(safe-area-inset-right, 0px)) + 82px); bottom: calc(142px + env(safe-area-inset-bottom, 0px)); }
+.t-top {
+    position: absolute; display: flex; gap: 8px;
+    top: calc(10px + env(safe-area-inset-top, 0px)); right: max(12px, env(safe-area-inset-right, 0px));
+}
+.t-top .tb { position: static; }
+/* The hotbar takes taps in touch mode; slots shrink to fit a phone */
+body.touch #bottom { pointer-events: none; }
+body.touch #hotbar { pointer-events: auto; }
+body.touch #info { top: calc(64px + env(safe-area-inset-top, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); left: auto; text-align: right; font-size: 11px; }
+@media (max-width: 700px), (max-height: 500px) {
+    body.touch .slot { width: min(38px, calc((100vw - 36px) / 9 - 4px)); height: min(38px, calc((100vw - 36px) / 9 - 4px)); }
+    body.touch .slot img { width: 68%; height: 68%; }
+    body.touch #hotbar { gap: 2px; padding: 3px; }
+    body.touch #health { font-size: 15px; }
+}
+/* Upright phone: the controls sit above the hotbar */
+@media (orientation: portrait) {
+    body.touch .stick { top: calc(100% - 210px - env(safe-area-inset-bottom, 0px)); }
+    body.touch #stick-zone { height: 55%; bottom: 110px; }
+    body.touch #t-jump { bottom: calc(118px + env(safe-area-inset-bottom, 0px)); }
+    body.touch #t-down { bottom: calc(166px + env(safe-area-inset-bottom, 0px)); }
+    body.touch #t-mine { bottom: calc(204px + env(safe-area-inset-bottom, 0px)); }
+    body.touch #t-use { bottom: calc(238px + env(safe-area-inset-bottom, 0px)); }
+}
+/* Small screens: menus and the inventory get tighter */
+@media (max-height: 500px), (max-width: 420px) {
+    .panel { padding: 16px; gap: 12px; }
+    .inv-panel { gap: 10px; }
+    .logo { padding: 0 0 14px; }
+    .logo h1 { font-size: clamp(36px, 9vh, 60px); }
+    .menu { gap: 10px; }
+    .menu-buttons button { padding: 10px 12px; }
+}
+/* A low landscape phone: the long intro would push the buttons off screen */
+@media (max-height: 500px) {
+    .title-screen:not(.paused) #overlay-text { display: none; }
+    .menu { width: min(100%, 30rem); }
+}
 
 @media (prefers-reduced-motion: reduce) {
     #toast { transition: none; }
 }
 </style>
+</head>
+<body>
 
 <div id="game"></div>
 <div id="water-tint" hidden></div>
@@ -349,6 +443,34 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     <div id="armor-bar" aria-label="Защита" hidden></div>
     <div id="health" aria-label="Здоровье"></div>
     <div id="hotbar"></div>
+</div>
+
+<div id="touch" hidden>
+    <div id="stick-zone"></div>
+    <div class="stick" id="stick"><i></i></div>
+    <button class="tb" id="t-mine" type="button" aria-label="Ломать и бить (держать)">
+        <svg viewBox="0 0 24 24"><path d="M4 20L15 9"/><path d="M8 4.5c5-.5 11 5.5 11.5 11.5"/></svg>
+    </button>
+    <button class="tb" id="t-use" type="button" aria-label="Поставить блок, открыть, съесть">
+        <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M12 9v6M9 12h6"/></svg>
+    </button>
+    <button class="tb" id="t-jump" type="button" aria-label="Прыжок, всплыть, вверх в полёте">
+        <svg viewBox="0 0 24 24"><path d="M6 14l6-6 6 6"/></svg>
+    </button>
+    <button class="tb" id="t-down" type="button" aria-label="Вниз в полёте" hidden>
+        <svg viewBox="0 0 24 24"><path d="M6 10l6 6 6-6"/></svg>
+    </button>
+    <div class="t-top">
+        <button class="tb small" id="t-fly" type="button" aria-label="Полёт">
+            <svg viewBox="0 0 24 24"><path d="M3 15c4-1 6-4 9-9 3 5 5 8 9 9"/><path d="M8 19l4-3 4 3"/></svg>
+        </button>
+        <button class="tb small" id="t-inv" type="button" aria-label="Инвентарь и крафт">
+            <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></svg>
+        </button>
+        <button class="tb small" id="t-pause" type="button" aria-label="Пауза">
+            <svg viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></svg>
+        </button>
+    </div>
 </div>
 
 <div id="overlay" class="screen title-screen">
@@ -412,6 +534,16 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
         <p class="menu-status" id="menu-status" role="status"></p>
         <input type="file" id="import-file" accept=".json,application/json" hidden>
         <dl class="keys" id="overlay-keys" hidden>
+            <div class="touch-only">
+            <dt>Джойстик</dt><dd>коснитесь левой части экрана и ведите палец; до края — бег</dd>
+            <dt>Палец справа</dt><dd>обзор</dd>
+            <dt>Касание</dt><dd>поставить блок, ударить моба, открыть сундук или печку, съесть, лечь спать</dd>
+            <dt>Долгое нажатие</dt><dd>добывать блок</dd>
+            <dt>Кнопки справа</dt><dd>кирка — ломать и бить, квадрат — поставить, стрелка — прыжок</dd>
+            <dt>Сверху</dt><dd>полёт, инвентарь и крафт, пауза</dd>
+            <dt>Панель внизу</dt><dd>коснитесь ячейки, чтобы взять предмет</dd>
+            </div>
+            <div class="kbd-only">
             <dt><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dt><dd>ходьба, мышь — обзор</dd>
             <dt><kbd>Пробел</kbd></dt><dd>прыжок, всплыть</dd>
             <dt><kbd>Shift</kbd></dt><dd>бег (в полёте — вниз)</dd>
@@ -422,8 +554,9 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
             <dt><kbd>F</kbd></dt><dd>полёт вкл/выкл</dd>
             <dt><kbd>M</kbd></dt><dd>звук вкл/выкл</dd>
             <dt><kbd>Esc</kbd></dt><dd>пауза</dd>
+            </div>
         </dl>
-        <p class="note" id="overlay-note">Нужны клавиатура и мышь. Мир сохраняется в этом браузере сам; файлом его можно перенести или отправить другу.</p>
+        <p class="note" id="overlay-note">Играть можно клавиатурой и мышью или пальцами на телефоне. Мир сохраняется в этом браузере сам; файлом его можно перенести или отправить другу.</p>
     </div>
 </div>
 
@@ -431,7 +564,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     <div class="panel inv-panel" role="dialog" aria-labelledby="inv-title">
         <div class="inv-head">
             <h2 id="inv-title">Инвентарь</h2>
-            <span><kbd>E</kbd> или <kbd>Esc</kbd> — закрыть</span>
+            <span class="kbd-only"><kbd>E</kbd> или <kbd>Esc</kbd> — закрыть</span>
+            <button class="inv-close" id="inv-close" type="button">Закрыть</button>
         </div>
         <div class="inv-body">
             <div class="inv-section">
@@ -463,7 +597,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
                     <h3>Сундук</h3>
                     <div id="chest-grid" class="inv-grid"></div>
                 </div>
-                <p class="inv-hint">Shift + клик сразу перекладывает стопку между сундуком и рюкзаком.</p>
+                <p class="inv-hint"><span class="kbd-only">Shift + клик</span><span class="touch-only">Двойное касание</span> сразу перекладывает стопку между сундуком и рюкзаком.</p>
             </div>
             <div class="inv-section" id="furnace-section" hidden>
                 <div>
@@ -478,7 +612,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
                         <div id="furnace-output" class="furnace-slot furnace-out" title="Готово"></div>
                     </div>
                 </div>
-                <p class="inv-hint">Сверху — что переплавить, снизу — топливо: уголь, брёвна, доски или палки. Shift + клик сам раскладывает по ячейкам. Печка работает и с закрытым окном.</p>
+                <p class="inv-hint">Сверху — что переплавить, снизу — топливо: уголь, брёвна, доски или палки. <span class="kbd-only">Shift + клик</span><span class="touch-only">Двойное касание</span> сам раскладывает по ячейкам. Печка работает и с закрытым окном.</p>
                 <div>
                     <h3>Что плавится</h3>
                     <ul id="smelt-list"></ul>
@@ -2380,6 +2514,8 @@ const player = {
 };
 
 const keys = new Set();
+// What the touch controls hold right now: joystick push (-1..1) and held buttons
+const touchIn = { fwd: 0, side: 0, sprint: false, jump: false, down: false };
 
 function updatePlayer(dt) {
     const p = player.pos, v = player.vel;
@@ -2388,16 +2524,17 @@ function updatePlayer(dt) {
     const inWater = inWaterAt(p, 0.4);
     if (inWater && !player.inWater && v.y < -2) splashSound(Math.min(1, -v.y / 14));
     player.inWater = inWater;
-    const shift = keys.has('ShiftLeft') || keys.has('ShiftRight');
-    const sprint = player.fly ? keys.has('ControlLeft') : shift;
+    const shift = keys.has('ShiftLeft') || keys.has('ShiftRight') || touchIn.down;
+    const sprint = player.fly ? keys.has('ControlLeft') || touchIn.sprint : shift || touchIn.sprint;
 
     const sinY = Math.sin(player.yaw), cosY = Math.cos(player.yaw);
-    const fwd = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
-    const side = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+    // Keys give full steps; the touch joystick adds a partial push
+    const fwd = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0) + touchIn.fwd;
+    const side = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0) + touchIn.side;
     let fx = -sinY * fwd + cosY * side;
     let fz = -cosY * fwd - sinY * side;
     const len = Math.hypot(fx, fz);
-    if (len > 0) { fx /= len; fz /= len; }
+    if (len > 0) { const push = Math.min(1, len) / len; fx *= push; fz *= push; }
 
     let speed = player.fly ? (sprint ? 22 : 11) : (sprint ? 7 : 4.4);
     if (inWater && !player.fly) speed *= 0.55;
@@ -2407,7 +2544,7 @@ function updatePlayer(dt) {
     v.x += (fx * speed - v.x) * k;
     v.z += (fz * speed - v.z) * k;
 
-    const space = keys.has('Space');
+    const space = keys.has('Space') || touchIn.jump;
     if (player.fly) {
         const up = (space ? 1 : 0) - (shift ? 1 : 0);
         v.y += (up * speed * 0.8 - v.y) * Math.min(1, 12 * dt);
@@ -3518,7 +3655,7 @@ function updateSleep(dt) {
         chime(true);
         showToast('Доброе утро');
         // If the mouse was released while asleep, wait for a click instead of spinning the view
-        if (!fallbackLook && document.pointerLockElement !== canvas) pause();
+        if (!fallbackLook && !touchMode && document.pointerLockElement !== canvas) pause();
     }
 }
 
@@ -3829,6 +3966,18 @@ function clickSlot(slots, i, shift) {
     renderArmor();
 }
 
+// On a touch screen a quick second tap on the same slot does what Shift + click does
+let slotTapAt = null;
+function slotClick(slots, i, e) {
+    let shift = !!e.shiftKey;
+    if (touchMode && !shift) {
+        const now = performance.now();
+        shift = !!slotTapAt && slotTapAt.slots === slots && slotTapAt.i === i && now - slotTapAt.t < 400;
+        slotTapAt = shift ? null : { slots, i, t: now };
+    }
+    clickSlot(slots, i, shift);
+}
+
 function invSlotButton(slots, i) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -3842,14 +3991,14 @@ function invSlotButton(slots, i) {
             // A faint outline of the piece that goes here
             b.className += ' ghost';
             slotContent(b, { id: ARMOR_SETS[1].ids[i], n: 1 });
-            b.addEventListener('click', e => clickSlot(slots, i, e.shiftKey));
+            b.addEventListener('click', e => slotClick(slots, i, e));
             return b;
         }
     } else {
         b.setAttribute('aria-label', s ? `${itemInfo(s.id).name}, ${s.n} шт.` : 'Пустая ячейка');
     }
     slotContent(b, s);
-    b.addEventListener('click', e => clickSlot(slots, i, e.shiftKey));
+    b.addEventListener('click', e => slotClick(slots, i, e));
     return b;
 }
 
@@ -3863,7 +4012,7 @@ function renderInventory() {
     const pts = armorPoints();
     armorNote.textContent = pts
         ? `Защита ${pts} из 20: урон от мобов меньше на ${Math.round(pts * ARMOR_PER_POINT * 100)}%`
-        : 'Броня не надета. Shift + клик по броне в рюкзаке — надеть.';
+        : `Броня не надета. ${touchMode ? 'Двойное касание' : 'Shift + клик'} по броне в рюкзаке — надеть.`;
 
     invTitle.textContent = openChest ? 'Сундук' : openFurnace ? 'Печка' : 'Инвентарь';
     chestSection.hidden = !openChest;
@@ -5085,11 +5234,18 @@ let state = 'menu'; // menu | play | inventory | dead
 let fallbackLook = false; // when pointer lock is not available
 const canvas = renderer.domElement;
 
+let touchMode = false; // playing with fingers: on-screen controls instead of pointer lock
+let hudOn = false;
+const touchEl = document.getElementById('touch');
+
 function setHud(visible) {
+    hudOn = visible;
     bottomEl.hidden = !visible;
     crosshair.hidden = !visible;
     infoEl.hidden = !visible;
     toastEl.hidden = !visible;
+    touchEl.hidden = !(visible && touchMode);
+    if (!visible) releaseTouch();
 }
 
 // A failed re-lock after the inventory pauses the game (one click resumes);
@@ -5105,7 +5261,7 @@ function onLockFail() {
 }
 
 function lockPointer(fromInventory) {
-    if (fallbackLook) return;
+    if (fallbackLook || touchMode) return;
     lockFromInventory = !!fromInventory;
     try {
         if (!canvas.requestPointerLock) { fallbackLook = true; return; }
@@ -5344,8 +5500,14 @@ function startPlaying() {
     overlay.hidden = true;
     invEl.hidden = true;
     state = 'play';
+    // Started with a finger: on-screen controls; with a mouse: pointer lock
+    setTouchMode(lastPointer === 'touch');
+    markTouchBody();
+    tFly.classList.toggle('on', player.fly);
+    tDown.hidden = !player.fly;
     setHud(true);
-    lockPointer();
+    if (touchMode) goFullscreen();
+    else lockPointer();
 }
 
 function pause() {
@@ -5373,6 +5535,7 @@ function die() {
 function openInventory(chest, furnace) {
     state = 'inventory';
     keys.clear();
+    releaseTouch();
     leftHeld = false;
     picked = null;
     openChest = chest || null;
@@ -5396,7 +5559,7 @@ function closeInventory() {
 document.addEventListener('pointerlockchange', () => {
     if (document.pointerLockElement === canvas) {
         lockFromInventory = false;
-    } else if (state === 'play' && !fallbackLook) {
+    } else if (state === 'play' && !fallbackLook && !touchMode) {
         pause();
     }
 });
@@ -5531,6 +5694,190 @@ document.addEventListener('mouseup', e => {
 });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 
+// ---------- Touch controls ----------
+// The joystick appears under the left thumb; dragging elsewhere looks around.
+// A quick tap on the world uses or hits what the crosshair points at, a long press digs.
+const coarsePointer = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+let lastPointer = coarsePointer ? 'touch' : 'mouse'; // what the player last pressed with
+const stickZone = document.getElementById('stick-zone');
+const stickEl = document.getElementById('stick');
+const stickKnob = stickEl.querySelector('i');
+const tMine = document.getElementById('t-mine');
+const tUse = document.getElementById('t-use');
+const tJump = document.getElementById('t-jump');
+const tDown = document.getElementById('t-down');
+const tFly = document.getElementById('t-fly');
+const STICK_R = 52;          // joystick travel, px
+const TOUCH_LOOK = 2.4;      // finger look speed, relative to the mouse
+const HOLD_TIME = 280;       // ms before a still finger starts digging
+let stick = null;            // { id, x, y }
+let lookTouch = null;        // { id, x, y, sx, sy, t, moved, digging, timer }
+
+function markTouchBody() {
+    if (document.body) document.body.classList.toggle('touch', touchMode || (lastPointer === 'touch' && state !== 'play'));
+}
+
+function setTouchMode(on) {
+    if (touchMode === on) return;
+    touchMode = on;
+    if (on) {
+        unlockPointer();
+    } else {
+        releaseTouch();
+        if (state === 'play') lockPointer();
+    }
+    touchEl.hidden = !(hudOn && touchMode);
+    markTouchBody();
+}
+
+// Every press says which kind of pointer the player is using; a touch during play switches the controls over
+window.addEventListener('pointerdown', e => {
+    lastPointer = e.pointerType === 'mouse' ? 'mouse' : 'touch';
+    if (state === 'play' && lastPointer === 'touch') setTouchMode(true);
+    if (state === 'play' && lastPointer === 'mouse' && touchMode && e.target === canvas) setTouchMode(false);
+    if (state !== 'play') markTouchBody();
+}, true);
+
+function releaseTouch() {
+    if (stick) { stick = null; stickEl.classList.remove('on', 'sprint'); stickEl.style.left = stickEl.style.top = ''; stickKnob.style.transform = ''; }
+    if (lookTouch) { clearTimeout(lookTouch.timer); if (lookTouch.digging) leftHeld = false; lookTouch = null; }
+    touchIn.fwd = touchIn.side = 0;
+    touchIn.sprint = touchIn.jump = touchIn.down = false;
+    for (const b of [tMine, tUse, tJump, tDown]) b.classList.remove('down');
+    if (minePointer !== null) { minePointer = null; leftHeld = false; }
+}
+
+function capture(el, e) {
+    try { if (el.setPointerCapture) el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+}
+
+// Joystick
+stickZone.addEventListener('pointerdown', e => {
+    if (state !== 'play' || stick) return;
+    e.preventDefault();
+    capture(stickZone, e);
+    stick = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    stickEl.style.left = e.clientX + 'px';
+    stickEl.style.top = e.clientY + 'px';
+    stickEl.classList.add('on');
+});
+stickZone.addEventListener('pointermove', e => {
+    if (!stick || e.pointerId !== stick.id) return;
+    let dx = e.clientX - stick.x, dy = e.clientY - stick.y;
+    const d = Math.hypot(dx, dy);
+    if (d > STICK_R) { dx *= STICK_R / d; dy *= STICK_R / d; }
+    stickKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+    const m = Math.min(1, d / STICK_R);
+    // A small dead zone in the middle, then a smooth push
+    const k = m < 0.15 ? 0 : (m - 0.15) / 0.85 / (m || 1);
+    touchIn.side = dx / STICK_R * k;
+    touchIn.fwd = -dy / STICK_R * k;
+    // Pushing all the way forward runs
+    touchIn.sprint = m > 0.97 && -dy > Math.abs(dx);
+    stickEl.classList.toggle('sprint', touchIn.sprint);
+});
+const endStick = e => {
+    if (!stick || e.pointerId !== stick.id) return;
+    stick = null;
+    stickEl.classList.remove('on', 'sprint');
+    stickEl.style.left = stickEl.style.top = '';
+    stickKnob.style.transform = '';
+    touchIn.fwd = touchIn.side = 0;
+    touchIn.sprint = false;
+};
+stickZone.addEventListener('pointerup', endStick);
+stickZone.addEventListener('pointercancel', endStick);
+
+// Looking, tapping and long-press digging on the world itself
+canvas.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' || state !== 'play' || lookTouch) return;
+    e.preventDefault();
+    capture(canvas, e);
+    lookTouch = { id: e.pointerId, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false, digging: false, timer: 0 };
+    const lt = lookTouch;
+    lt.timer = setTimeout(() => {
+        if (lookTouch !== lt || lt.moved || state !== 'play') return;
+        lt.digging = true;
+        startSwing();
+        if (!tryAttack()) leftHeld = true;
+    }, HOLD_TIME);
+});
+canvas.addEventListener('pointermove', e => {
+    if (!lookTouch || e.pointerId !== lookTouch.id) return;
+    if (state === 'play') look((e.clientX - lookTouch.x) * TOUCH_LOOK, (e.clientY - lookTouch.y) * TOUCH_LOOK);
+    lookTouch.x = e.clientX;
+    lookTouch.y = e.clientY;
+    if (Math.hypot(e.clientX - lookTouch.sx, e.clientY - lookTouch.sy) > 12) lookTouch.moved = true;
+});
+const endLook = (e, cancelled) => {
+    if (!lookTouch || e.pointerId !== lookTouch.id) return;
+    const lt = lookTouch;
+    lookTouch = null;
+    clearTimeout(lt.timer);
+    if (lt.digging) { leftHeld = false; return; }
+    // A short, still tap: hit a mob in sight, otherwise use what is held on the block
+    if (!cancelled && !lt.moved && state === 'play' && performance.now() - lt.t < HOLD_TIME + 120) {
+        startSwing();
+        if (!tryAttack()) useItem();
+    }
+};
+canvas.addEventListener('pointerup', e => endLook(e, false));
+canvas.addEventListener('pointercancel', e => endLook(e, true));
+
+// Buttons that act while held
+let minePointer = null;
+function holdButton(btn, down, up) {
+    btn.addEventListener('pointerdown', e => {
+        if (state !== 'play') return;
+        e.preventDefault();
+        capture(btn, e);
+        btn.classList.add('down');
+        down(e);
+    });
+    const end = e => { if (btn.classList.contains('down')) { btn.classList.remove('down'); up(e); } };
+    btn.addEventListener('pointerup', end);
+    btn.addEventListener('pointercancel', end);
+    btn.addEventListener('contextmenu', e => e.preventDefault());
+}
+holdButton(tMine, e => {
+    minePointer = e.pointerId;
+    startSwing();
+    if (!tryAttack()) { leftHeld = true; if (!target) whooshSound(); }
+}, () => { minePointer = null; leftHeld = false; });
+holdButton(tUse, () => useItem(), () => {});
+holdButton(tJump, () => { touchIn.jump = true; }, () => { touchIn.jump = false; });
+holdButton(tDown, () => { touchIn.down = true; }, () => { touchIn.down = false; });
+
+function toggleFly() {
+    player.fly = !player.fly;
+    player.vel.y = 0;
+    showToast(player.fly ? 'Полёт включён' : 'Полёт выключен');
+    tFly.classList.toggle('on', player.fly);
+    tDown.hidden = !player.fly;
+    if (!player.fly) touchIn.down = false;
+}
+tFly.addEventListener('click', () => { if (state === 'play') toggleFly(); });
+document.getElementById('t-inv').addEventListener('click', () => { if (state === 'play') openInventory(null); });
+document.getElementById('t-pause').addEventListener('click', () => { if (state === 'play') pause(); });
+document.getElementById('inv-close').addEventListener('click', () => { if (state === 'inventory') closeInventory(); });
+
+// Tapping a hotbar slot picks it
+slotEls.forEach((el, i) => el.addEventListener('pointerdown', e => {
+    if (state !== 'play') return;
+    e.preventDefault();
+    select(i);
+}));
+
+// Phones: try full screen when the game starts from a tap (the browser may refuse; that is fine)
+function goFullscreen() {
+    const root = document.documentElement;
+    if (!root || !root.requestFullscreen || document.fullscreenElement) return;
+    try {
+        const r = root.requestFullscreen({ navigationUI: 'hide' });
+        if (r && r.catch) r.catch(() => {});
+    } catch (e) { /* not allowed here */ }
+}
+
 document.addEventListener('wheel', e => {
     if (state !== 'play') return;
     select(selected + (e.deltaY > 0 ? 1 : -1));
@@ -5549,7 +5896,7 @@ document.addEventListener('keydown', e => {
         const n = +e.code.slice(5);
         if (n >= 1 && n <= 9) select(n - 1);
     }
-    if (e.code === 'KeyF' && !e.repeat) { player.fly = !player.fly; player.vel.y = 0; showToast(player.fly ? 'Полёт включён' : 'Полёт выключен'); }
+    if (e.code === 'KeyF' && !e.repeat) toggleFly();
     if (e.code === 'KeyM' && !e.repeat) setMuted(!audioPrefs.muted);
     if (['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault();
 });
@@ -5566,6 +5913,8 @@ window.addEventListener('resize', () => {
 window.addEventListener('beforeunload', save);
 document.addEventListener('visibilitychange', () => {
     if (document.hidden) save();
+    // On a phone, switching apps pauses the game (there is no pointer lock to lose)
+    if (document.hidden && touchMode && state === 'play') pause();
     // Sound pauses with the tab
     if (snd.ctx) (document.hidden ? snd.ctx.suspend() : snd.ctx.resume()).catch(() => {});
 });
@@ -5653,6 +6002,7 @@ function frame(now) {
 const saved = loadSave();
 startWorld(saved);
 showMenu('title');
+markTouchBody();
 if (saved) {
     playBtn.textContent = 'Продолжить';
 } else {
@@ -5663,3 +6013,5 @@ if (saved) {
 requestAnimationFrame(frame);
 })();
 </script>
+</body>
+</html>
