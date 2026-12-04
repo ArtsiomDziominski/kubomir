@@ -217,6 +217,16 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .menu-buttons button:hover:not(:disabled) { border-color: var(--accent); }
 .menu-buttons button.primary { background: var(--accent); color: #1d1405; border-color: var(--accent); font-size: 15px; }
 .menu-buttons button.armed { border-color: var(--danger); color: #ffb3b5; }
+.sound-row {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+}
+.sound-row label {
+    display: flex; flex-direction: column; gap: 6px; padding: 9px 12px 7px; border-radius: 10px;
+    font: 600 13px/1 var(--font-body); color: var(--ink); text-align: left;
+    background: rgba(14, 22, 30, 0.82); border: 1px solid rgba(238, 243, 239, 0.22);
+}
+.sound-row input { width: 100%; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.sound-row.muted input { opacity: 0.4; }
 .menu-status { margin: 0; min-height: 1.4em; font-size: 13px; color: var(--accent); text-shadow: 0 1px 3px #000; }
 .menu-status.error { color: #ff9b9e; }
 .menu .keys {
@@ -361,6 +371,10 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
                 <button id="keys-btn" type="button" aria-expanded="false" aria-controls="overlay-keys">Управление</button>
                 <button id="title-btn" type="button">Главное меню</button>
             </div>
+            <div class="sound-row" id="sound-row">
+                <label>Звуки <input id="vol-sfx" type="range" min="0" max="100" step="5"></label>
+                <label>Музыка <input id="vol-music" type="range" min="0" max="100" step="5"></label>
+            </div>
         </div>
         <div class="coop" id="coop-panel" hidden>
             <label class="coop-name">Ваше имя
@@ -406,6 +420,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
             <dt><kbd>E</kbd></dt><dd>инвентарь и крафт</dd>
             <dt><kbd>1</kbd>–<kbd>9</kbd>, колесо</dt><dd>выбор предмета</dd>
             <dt><kbd>F</kbd></dt><dd>полёт вкл/выкл</dd>
+            <dt><kbd>M</kbd></dt><dd>звук вкл/выкл</dd>
             <dt><kbd>Esc</kbd></dt><dd>пауза</dd>
         </dl>
         <p class="note" id="overlay-note">Нужны клавиатура и мышь. Мир сохраняется в этом браузере сам; файлом его можно перенести или отправить другу.</p>
@@ -1868,12 +1883,499 @@ function inWaterAt(p, off) {
     return getBlock(Math.floor(p.x), Math.floor(p.y + off), Math.floor(p.z)) === WATER;
 }
 
+// ---------- Sound ----------
+// Every sound is synthesized with Web Audio as it plays; the game ships no sound files.
+// Browsers let audio start only after a click or a key press, so the context waits for one.
+const AUDIO_KEY = 'kubomir-audio';
+const HEAR_DIST = 24;
+const audioPrefs = { sfx: 70, music: 50, muted: false };
+try {
+    const p = JSON.parse(localStorage.getItem(AUDIO_KEY) || 'null');
+    if (p) {
+        for (const k of ['sfx', 'music']) if (typeof p[k] === 'number' && p[k] >= 0 && p[k] <= 100) audioPrefs[k] = p[k];
+        audioPrefs.muted = p.muted === true;
+    }
+} catch (e) { /* keep the defaults */ }
+function saveAudioPrefs() {
+    try { localStorage.setItem(AUDIO_KEY, JSON.stringify(audioPrefs)); } catch (e) { /* ignore */ }
+}
+
+const snd = { ctx: null, master: null, fx: null, music: null, filter: null, noise: null, nextPhrase: 0, nextAmbient: 0, lastPop: 0 };
+
+function initAudio() {
+    if (snd.ctx) {
+        if (snd.ctx.state === 'suspended' && !document.hidden) snd.ctx.resume().catch(() => {});
+        return;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    let ctx;
+    try { ctx = new AC(); } catch (e) { return; }
+    snd.ctx = ctx;
+    // Under water everything goes through a muffling filter
+    snd.filter = ctx.createBiquadFilter();
+    snd.filter.type = 'lowpass';
+    snd.filter.frequency.value = 20000;
+    snd.filter.connect(ctx.destination);
+    snd.master = ctx.createGain();
+    snd.master.connect(snd.filter);
+    // A generated echo tail: a little on effects, more on music
+    const verb = ctx.createConvolver();
+    verb.buffer = makeImpulse(ctx, 2.4);
+    const verbOut = ctx.createGain();
+    verbOut.gain.value = 0.35;
+    verb.connect(verbOut);
+    verbOut.connect(snd.master);
+    snd.fx = ctx.createGain();
+    snd.fx.connect(snd.master);
+    const fxSend = ctx.createGain();
+    fxSend.gain.value = 0.18;
+    snd.fx.connect(fxSend);
+    fxSend.connect(verb);
+    snd.music = ctx.createGain();
+    snd.music.connect(snd.master);
+    const musicSend = ctx.createGain();
+    musicSend.gain.value = 0.9;
+    snd.music.connect(musicSend);
+    musicSend.connect(verb);
+    snd.noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    const d = snd.noise.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    snd.nextPhrase = ctx.currentTime + 4;
+    snd.nextAmbient = ctx.currentTime + 6;
+    applyVolumes();
+}
+
+function makeImpulse(ctx, secs) {
+    const n = Math.floor(ctx.sampleRate * secs);
+    const b = ctx.createBuffer(2, n, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) {
+        const d = b.getChannelData(c);
+        for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
+    }
+    return b;
+}
+
+function applyVolumes() {
+    if (!snd.ctx) return;
+    const t = snd.ctx.currentTime;
+    snd.master.gain.setTargetAtTime(audioPrefs.muted ? 0 : 1, t, 0.03);
+    snd.fx.gain.setTargetAtTime(Math.pow(audioPrefs.sfx / 100, 2), t, 0.03);
+    snd.music.gain.setTargetAtTime(Math.pow(audioPrefs.music / 100, 2) * 0.55, t, 0.03);
+}
+
+const audioOn = () => !!snd.ctx && snd.ctx.state === 'running' && !audioPrefs.muted;
+
+// The input of one sound: quieter with distance and panned to the side it comes from
+function voice(pos, vol) {
+    if (!audioOn() || audioPrefs.sfx === 0) return null;
+    const ctx = snd.ctx;
+    let g = vol, pan = 0;
+    if (pos) {
+        const dx = pos.x - player.pos.x, dy = pos.y - player.pos.y - EYE, dz = pos.z - player.pos.z;
+        const d = Math.hypot(dx, dy, dz);
+        if (d >= HEAR_DIST) return null;
+        g *= Math.pow(1 - d / HEAR_DIST, 1.6);
+        const h = Math.hypot(dx, dz);
+        if (h > 0.3) pan = (dx * Math.cos(player.yaw) - dz * Math.sin(player.yaw)) / h * Math.min(1, h / 3) * 0.75;
+    }
+    const gain = ctx.createGain();
+    gain.gain.value = g;
+    if (pan && ctx.createStereoPanner) {
+        const p = ctx.createStereoPanner();
+        p.pan.value = pan;
+        gain.connect(p);
+        p.connect(snd.fx);
+    } else {
+        gain.connect(snd.fx);
+    }
+    return gain;
+}
+
+function env(param, t, attack, dur, vol) {
+    param.setValueAtTime(0.0001, t);
+    param.exponentialRampToValueAtTime(Math.max(vol, 0.0002), t + attack);
+    param.exponentialRampToValueAtTime(0.0001, t + Math.max(dur, attack + 0.01));
+}
+
+// Filtered noise: crunches, thuds, hisses and splashes
+function noise(dest, t, dur, type, freq, q, vol, freqEnd, attack) {
+    const ctx = snd.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = snd.noise;
+    src.loop = true;
+    const f = ctx.createBiquadFilter();
+    f.type = type;
+    f.Q.value = q;
+    f.frequency.setValueAtTime(freq, t);
+    if (freqEnd) f.frequency.exponentialRampToValueAtTime(freqEnd, t + dur);
+    const g = ctx.createGain();
+    env(g.gain, t, attack || 0.004, dur, vol);
+    src.connect(f);
+    f.connect(g);
+    g.connect(dest);
+    src.start(t, Math.random() * 0.8);
+    src.stop(t + dur + 0.05);
+}
+
+// A pitched sound gliding from f0 to f1, optionally through a lowpass at lp Hz
+function tone(dest, t, dur, wave, f0, f1, vol, attack, lp) {
+    const ctx = snd.ctx;
+    const o = ctx.createOscillator();
+    o.type = wave;
+    o.frequency.setValueAtTime(f0, t);
+    if (f1 && f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    const g = ctx.createGain();
+    env(g.gain, t, attack || 0.005, dur, vol);
+    if (lp) {
+        const f = ctx.createBiquadFilter();
+        f.type = 'lowpass';
+        f.frequency.value = lp;
+        f.Q.value = 3;
+        o.connect(f);
+        f.connect(g);
+    } else {
+        o.connect(g);
+    }
+    g.connect(dest);
+    o.start(t);
+    o.stop(t + dur + 0.05);
+}
+
+function matOf(id) {
+    if (id === GRASS || id === LEAVES) return 'grass';
+    if (id === DIRT) return 'dirt';
+    if (id === SAND) return 'sand';
+    if (id === SNOW) return 'snow';
+    if (id === GLASS) return 'glass';
+    if (id === WATER) return 'water';
+    if (id === LOG || id === PLANKS || id === CHEST || isBed(id) || isTorch(id)) return 'wood';
+    return 'stone';
+}
+
+const BLOCK_SOUND = {
+    step:  { vol: 0.2,  len: 0.07 },
+    hit:   { vol: 0.32, len: 0.06 },
+    break: { vol: 0.6,  len: 0.16 },
+    place: { vol: 0.5,  len: 0.09 }
+};
+
+// Stepping on, hitting, breaking or placing a block, by what it is made of
+function blockSound(id, kind, pos) {
+    if (!id) return;
+    const k = BLOCK_SOUND[kind];
+    const d = voice(pos, k.vol);
+    if (!d) return;
+    const t = snd.ctx.currentTime, r = 0.85 + Math.random() * 0.3, len = k.len, big = kind === 'break';
+    switch (matOf(id)) {
+    case 'grass':
+        noise(d, t, len * 1.2, 'bandpass', 2800 * r, 0.6, 1);
+        if (big) noise(d, t + 0.05, len, 'bandpass', 1700 * r, 0.8, 0.7);
+        break;
+    case 'dirt':
+        noise(d, t, len * 1.3, 'lowpass', 750 * r, 0.8, 1.3);
+        break;
+    case 'sand':
+        noise(d, t, len * 1.6, 'bandpass', 4200 * r, 0.5, 0.8);
+        break;
+    case 'snow':
+        noise(d, t, len * 1.5, 'lowpass', 1500 * r, 0.5, 0.9);
+        break;
+    case 'wood':
+        noise(d, t, len, 'bandpass', 900 * r, 2.5, 0.9);
+        tone(d, t, len * 1.4, 'triangle', 230 * r, 150 * r, 0.6);
+        break;
+    case 'glass':
+        if (big) for (let i = 0; i < 6; i++) tone(d, t + i * 0.025, 0.3, 'sine', 2200 + Math.random() * 2600, 0, 0.22);
+        else tone(d, t, 0.08, 'sine', 2400 * r, 2000 * r, 0.35);
+        noise(d, t, 0.05, 'highpass', 5000, 0.7, 0.5);
+        break;
+    case 'water':
+        noise(d, t, 0.3, 'lowpass', 1200, 0.7, 0.8, 300);
+        break;
+    default:
+        noise(d, t, len * 0.8, 'bandpass', 1900 * r, 1.2, 1);
+        tone(d, t, len * 0.6, 'square', 140 * r, 90 * r, 0.12);
+        if (big) noise(d, t + 0.03, 0.18, 'lowpass', 900 * r, 0.7, 0.8);
+    }
+    // Breaking and placing land with a soft thump
+    if (kind === 'place' || big) tone(d, t, 0.09, 'sine', 120 * r, 60, 0.7);
+}
+
+const centerOf = (x, y, z) => ({ x: x + 0.5, y: y + 0.5, z: z + 0.5 });
+
+function hurtSound() {
+    const d = voice(null, 0.5);
+    if (!d) return;
+    const t = snd.ctx.currentTime;
+    tone(d, t, 0.22, 'sawtooth', 240, 120, 0.5, 0.005, 900);
+    noise(d, t, 0.08, 'lowpass', 700, 0.7, 0.6);
+}
+
+function deathSound() {
+    const d = voice(null, 0.55);
+    if (!d) return;
+    const t = snd.ctx.currentTime;
+    tone(d, t, 1.1, 'sawtooth', 300, 70, 0.5, 0.01, 1200);
+    tone(d, t + 0.05, 1.0, 'triangle', 150, 45, 0.4);
+}
+
+// A blow that lands on a mob
+function hitSound(pos) {
+    const d = voice(pos, 0.55);
+    if (!d) return;
+    const t = snd.ctx.currentTime;
+    noise(d, t, 0.07, 'lowpass', 1400, 0.8, 0.9);
+    tone(d, t, 0.09, 'sine', 170, 80, 0.6);
+}
+
+// A swing that hits nothing
+function whooshSound() {
+    const d = voice(null, 0.12);
+    if (!d) return;
+    noise(d, snd.ctx.currentTime, 0.14, 'bandpass', 500, 1.2, 0.8, 1400);
+}
+
+function mobSound(m, kind) {
+    const d = voice({ x: m.pos.x, y: m.pos.y + m.h * 0.6, z: m.pos.z }, kind === 'idle' ? 0.35 : 0.55);
+    if (!d) return;
+    const t = snd.ctx.currentTime, r = 0.9 + Math.random() * 0.2;
+    if (m.type === 'boar') {
+        // Snorts and squeals
+        if (kind === 'idle') {
+            tone(d, t, 0.13, 'square', 105 * r, 140 * r, 0.5, 0.01, 650);
+            tone(d, t + 0.16, 0.16, 'square', 115 * r, 90 * r, 0.45, 0.01, 600);
+        } else if (kind === 'hurt') {
+            tone(d, t, 0.28, 'sawtooth', 420 * r, 300 * r, 0.45, 0.01, 1800);
+            tone(d, t, 0.12, 'square', 600 * r, 800 * r, 0.2, 0.005, 2200);
+        } else if (kind === 'death') {
+            tone(d, t, 0.6, 'sawtooth', 380 * r, 140 * r, 0.45, 0.01, 1500);
+        }
+        return;
+    }
+    // Shades moan, hiss and dissolve
+    if (kind === 'idle') {
+        tone(d, t, 1.6, 'sine', 170 * r, 120 * r, 0.45, 0.35);
+        tone(d, t, 1.6, 'sine', 174 * r, 117 * r, 0.35, 0.4);
+        noise(d, t, 1.3, 'bandpass', 420 * r, 3, 0.25, 0, 0.4);
+    } else if (kind === 'hurt') {
+        tone(d, t, 0.35, 'triangle', 320 * r, 150 * r, 0.5, 0.01);
+        noise(d, t, 0.2, 'bandpass', 900, 2, 0.4);
+    } else if (kind === 'attack') {
+        noise(d, t, 0.22, 'bandpass', 350, 1.5, 0.6, 1600);
+    } else if (kind === 'death') {
+        tone(d, t, 1.2, 'sine', 520 * r, 60, 0.45, 0.02);
+        noise(d, t, 1.0, 'highpass', 4000, 0.7, 0.35, 600);
+    }
+}
+
+function eatSound() {
+    const d = voice(null, 0.4);
+    if (!d) return;
+    const t = snd.ctx.currentTime;
+    for (let i = 0; i < 3; i++) noise(d, t + i * 0.13, 0.07, 'bandpass', 1800 + Math.random() * 800, 1, 0.8);
+}
+
+// Something lands in the inventory
+function popSound() {
+    if (!snd.ctx || snd.ctx.currentTime - snd.lastPop < 0.06) return;
+    const d = voice(null, 0.16);
+    if (!d) return;
+    snd.lastPop = snd.ctx.currentTime;
+    tone(d, snd.lastPop, 0.08, 'sine', 600 + Math.random() * 120, 1300, 0.8);
+}
+
+function craftSound() {
+    const d = voice(null, 0.3);
+    if (!d) return;
+    const t = snd.ctx.currentTime;
+    noise(d, t, 0.04, 'bandpass', 3000, 1.5, 0.8);
+    tone(d, t + 0.02, 0.1, 'triangle', 660, 880, 0.5);
+}
+
+function uiTick() {
+    const d = voice(null, 0.1);
+    if (d) tone(d, snd.ctx.currentTime, 0.035, 'sine', 1300, 1100, 0.8);
+}
+
+function chestSound(open, pos) {
+    const d = voice(pos, 0.45);
+    if (!d) return;
+    const t = snd.ctx.currentTime;
+    if (open) {
+        noise(d, t, 0.35, 'bandpass', 500, 6, 0.6, 900);
+        tone(d, t, 0.3, 'triangle', 170, 125, 0.35, 0.03);
+    } else {
+        tone(d, t, 0.1, 'sine', 140, 70, 0.7);
+        noise(d, t, 0.08, 'lowpass', 800, 0.7, 0.7);
+    }
+}
+
+function furnaceOpenSound(pos) {
+    const d = voice(pos, 0.4);
+    if (d) noise(d, snd.ctx.currentTime, 0.2, 'lowpass', 600, 1, 0.8, 300);
+}
+
+function crackleSound(pos) {
+    const d = voice(pos, 0.18);
+    if (d) noise(d, snd.ctx.currentTime, 0.015 + Math.random() * 0.02, 'highpass', 2500 + Math.random() * 2000, 0.8, 1);
+}
+
+function torchSound(pos) {
+    const d = voice(pos, 0.45);
+    if (d) noise(d, snd.ctx.currentTime, 0.2, 'bandpass', 250, 1.2, 0.8, 1400);
+}
+
+function armorSound() {
+    const d = voice(null, 0.35);
+    if (!d) return;
+    const t = snd.ctx.currentTime;
+    for (const [f, dt] of [[520, 0], [780, 0.04], [1170, 0.08]]) tone(d, t + dt, 0.18, 'triangle', f, f * 0.98, 0.4);
+    noise(d, t, 0.06, 'highpass', 3500, 0.7, 0.4);
+}
+
+function splashSound(strength) {
+    const d = voice(null, 0.2 + 0.4 * strength);
+    if (!d) return;
+    const t = snd.ctx.currentTime;
+    noise(d, t, 0.45, 'lowpass', 1600, 0.7, 1, 300);
+    noise(d, t, 0.15, 'highpass', 3000, 0.7, 0.4);
+}
+
+function swimSound() {
+    const d = voice(null, 0.22);
+    if (d) noise(d, snd.ctx.currentTime, 0.3, 'lowpass', 900, 0.8, 1, 400, 0.08);
+}
+
+// A few soft notes; down when falling asleep, up on waking
+function chime(up) {
+    const d = voice(null, 0.3);
+    if (!d) return;
+    const t = snd.ctx.currentTime;
+    const notes = up ? [523, 659, 784, 1047] : [784, 659, 523];
+    notes.forEach((f, i) => tone(d, t + i * 0.16, 1.2, 'sine', f, f, 0.5, 0.01));
+}
+
+// Background music: short calm phrases on a pentatonic scale, minor at night and deep underground
+const MUSIC_DAY = [0, 2, 4, 7, 9], MUSIC_NIGHT = [0, 3, 5, 7, 10];
+const midiHz = m => 440 * Math.pow(2, (m - 69) / 12);
+
+function musicNote(t, f, len, vol) {
+    const ctx = snd.ctx;
+    const o = ctx.createOscillator(), o2 = ctx.createOscillator();
+    o.type = 'triangle';
+    o.frequency.value = f;
+    o2.type = 'sine';
+    o2.frequency.value = f * 2;
+    const g2 = ctx.createGain();
+    g2.gain.value = 0.25;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 2200;
+    const g = ctx.createGain();
+    env(g.gain, t, 0.015, len + 1.8, 0.22 * vol);
+    o.connect(lp);
+    o2.connect(g2);
+    g2.connect(lp);
+    lp.connect(g);
+    g.connect(snd.music);
+    o.start(t); o2.start(t);
+    o.stop(t + len + 1.9); o2.stop(t + len + 1.9);
+}
+
+function musicPad(t, f, len) {
+    const ctx = snd.ctx;
+    const g = ctx.createGain();
+    env(g.gain, t, 1.2, len, 0.09);
+    g.connect(snd.music);
+    for (const [mul, det] of [[1, 0], [1.5, 4], [2, -3]]) {
+        const o = ctx.createOscillator();
+        o.type = 'sine';
+        o.frequency.value = f * mul;
+        o.detune.value = det;
+        o.connect(g);
+        o.start(t);
+        o.stop(t + len + 0.1);
+    }
+}
+
+// Plays one phrase from t0 and returns how long it lasts
+function playPhrase(t0) {
+    const deep = state !== 'menu' && player.pos.y < SEA - 4 && !underOpenSky(player.pos);
+    const minor = deep || daylight < 0.3;
+    const scale = minor ? MUSIC_NIGHT : MUSIC_DAY;
+    const root = (deep ? 45 : 57) + [0, -2, 3, 5][Math.floor(Math.random() * 4)];
+    const beat = minor ? 0.75 : 0.62;
+    const midi = deg => root + 12 * Math.floor(deg / 5) + scale[((deg % 5) + 5) % 5];
+    const n = 7 + Math.floor(Math.random() * 6);
+    let t = t0, deg = 5 + Math.floor(Math.random() * 3);
+    musicPad(t0, midiHz(root - 12), n * beat * 1.3);
+    for (let i = 0; i < n; i++) {
+        const len = beat * [1, 1, 2, 0.5, 1.5][Math.floor(Math.random() * 5)];
+        musicNote(t, midiHz(midi(deg)), len, 1);
+        if (i % 4 === 2 && Math.random() < 0.5) musicNote(t, midiHz(midi(deg - 2)), len, 0.5);
+        t += len;
+        deg = Math.max(0, Math.min(11, deg + [-2, -1, -1, 0, 1, 1, 2][Math.floor(Math.random() * 7)]));
+    }
+    musicNote(t, midiHz(midi(Math.random() < 0.5 ? 5 : 0)), beat * 3, 0.9);
+    return t - t0 + beat * 3;
+}
+
+// Called every frame: music, the water filter, mob voices, furnace crackle, birds, crickets and cave drips
+function updateAudio(dt, underwater) {
+    if (!snd.ctx) return;
+    const t = snd.ctx.currentTime;
+    snd.filter.frequency.setTargetAtTime(underwater ? 650 : 20000, t, 0.06);
+    if (!audioOn()) return;
+    if (audioPrefs.music > 0 && t >= snd.nextPhrase) snd.nextPhrase = t + playPhrase(t + 0.1) + 25 + Math.random() * 45;
+    if (state !== 'play' && state !== 'inventory') return;
+    for (const m of mobs) {
+        if (!m || m.dying) continue;
+        if (m.voiceT === undefined) m.voiceT = 2 + Math.random() * 8;
+        m.voiceT -= dt;
+        if (m.voiceT <= 0) {
+            m.voiceT = (m.type === 'boar' ? 5 : 7) + Math.random() * 10;
+            mobSound(m, 'idle');
+        }
+    }
+    for (const k in furnaceStore) {
+        if (!(furnaceStore[k].burn > 0) || Math.random() > dt * 5) continue;
+        const p = k.split(',');
+        crackleSound(centerOf(+p[0], +p[1], +p[2]));
+    }
+    if (t < snd.nextAmbient) return;
+    snd.nextAmbient = t + 4 + Math.random() * 8;
+    const p = player.pos;
+    const near = up => ({ x: p.x + (Math.random() - 0.5) * 16, y: p.y + up, z: p.z + (Math.random() - 0.5) * 16 });
+    if (!underOpenSky(p)) {
+        if (p.y >= SEA) return;
+        // Water dripping somewhere in the cave
+        const d = voice(near(2), 0.3);
+        if (!d) return;
+        const f = 900 + Math.random() * 700;
+        tone(d, t, 0.12, 'sine', f, f * 1.8, 0.5, 0.002);
+    } else if (daylight > 0.5 && Math.random() < 0.7) {
+        const d = voice(near(5), 0.22);
+        if (!d) return;
+        const n = 2 + Math.floor(Math.random() * 3), f = 2600 + Math.random() * 1200;
+        for (let i = 0; i < n; i++) tone(d, t + i * 0.11, 0.07, 'sine', f, f * 1.3, 0.6, 0.004);
+    } else if (daylight < 0.25) {
+        const d = voice(near(0), 0.12);
+        if (!d) return;
+        for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) tone(d, t + j * 0.35 + i * 0.045, 0.025, 'sine', 4600, 4600, 0.6, 0.003);
+    }
+}
+
+window.addEventListener('pointerdown', initAudio, true);
+window.addEventListener('keydown', initAudio, true);
+
 // ---------- Player ----------
 const EYE = 1.62;
 const player = {
     pos: new THREE.Vector3(), vel: new THREE.Vector3(), hw: 0.3, h: 1.8,
     yaw: 0, pitch: 0, onGround: false, hitWall: false, fly: false,
     hp: MAX_HP, fallFrom: null, invuln: 0, regen: 0, dmgCarry: 0, spawn: [0, 30, 0],
+    stepD: 0, inWater: false, // distance since the last footstep; whether the body was in water last frame
     bed: null // [x, y, z] of the bed last slept in, the respawn point while it stands
 };
 
@@ -1884,6 +2386,8 @@ function updatePlayer(dt) {
     if (!chunkLoadedAt(p.x, p.z)) return;
 
     const inWater = inWaterAt(p, 0.4);
+    if (inWater && !player.inWater && v.y < -2) splashSound(Math.min(1, -v.y / 14));
+    player.inWater = inWater;
     const shift = keys.has('ShiftLeft') || keys.has('ShiftRight');
     const sprint = player.fly ? keys.has('ControlLeft') : shift;
 
@@ -1929,7 +2433,15 @@ function updatePlayer(dt) {
     } else if (player.fallFrom !== null) {
         const dist = player.fallFrom - p.y;
         player.fallFrom = null;
+        if (dist > 1.2) { blockSound(blockUnder(p), 'place', null); player.stepD = 0; }
         if (dist > 3.5) hurtPlayer(Math.floor(dist - 3), null);
+    }
+
+    // Footsteps on whatever is underfoot, strokes while swimming
+    if (!player.fly && (inWater || player.onGround)) {
+        player.stepD += Math.hypot(v.x, v.z) * dt;
+        if (inWater && player.stepD > 2.4) { player.stepD = 0; swimSound(); }
+        if (!inWater && player.stepD > (sprint ? 2.1 : 1.7)) { player.stepD = 0; blockSound(blockUnder(p), 'step', null); }
     }
 
     // Slow natural healing
@@ -1948,6 +2460,10 @@ function updatePlayer(dt) {
             placeAtSurface(p.x, p.z);
         }
     }
+}
+
+function blockUnder(p) {
+    return getBlock(Math.floor(p.x), Math.floor(p.y - 0.1), Math.floor(p.z));
 }
 
 function placeAtSurface(x, z) {
@@ -1972,6 +2488,7 @@ function hurtPlayer(amount, from) {
         }
     }
     player.hp = Math.max(0, player.hp - amount);
+    hurtSound();
     player.invuln = 0.5;
     player.regen = 0;
     hurtFlash = 0.45;
@@ -2185,13 +2702,14 @@ function heldItem() {
 
 function gain(id, n) {
     const left = addItem(id, n);
-    if (left < n) showToast(`+${n - left} ${itemInfo(id).name}`);
+    if (left < n) { showToast(`+${n - left} ${itemInfo(id).name}`); popSound(); }
     if (left > 0) showToast('Инвентарь полон');
 }
 
 function craft(r) {
     if (!r.need.every(([id, n]) => countItem(id) >= n)) return;
     for (const [id, n] of r.need) removeItem(id, n);
+    craftSound();
     gain(r.out, r.n);
     renderInventory();
 }
@@ -2595,6 +3113,7 @@ function clearMobs() {
 // byPlayer: true for this player, 'remote' for the friend (their loot is sent over)
 function killMob(m, byPlayer) {
     m.dying = 0.5;
+    mobSound(m, 'death');
     if (byPlayer && m.type === 'boar') {
         const loot = [[MEAT, 1 + Math.floor(Math.random() * 2)], [HIDE, 1]];
         if (byPlayer === 'remote') netSend({ t: 'gain', items: loot });
@@ -2608,11 +3127,13 @@ function hitMob(m, dmg, by) {
         // A guest only sees the host's mobs: the blow goes to the host, the flash shows at once
         netSend({ t: 'hit', id: m.nid, dmg });
         m.flash = 0.3;
+        mobSound(m, 'hurt');
         return;
     }
     const from = by === 'remote' ? remote.pos : player.pos;
     m.hp -= dmg;
     m.flash = 0.3;
+    if (m.hp > 0) mobSound(m, 'hurt');
     const dx = m.pos.x - from.x, dz = m.pos.z - from.z;
     const d = Math.hypot(dx, dz) || 1;
     m.vel.x = dx / d * 7; m.vel.z = dz / d * 7; m.vel.y = 5;
@@ -2658,6 +3179,7 @@ function updateMob(m, dt) {
         if (dist < 1.6 && dy < 1.6 && m.attackCd <= 0) {
             m.attackCd = 1;
             m.swing = 0.3;
+            mobSound(m, 'attack');
             if (local) hurtPlayer(3, p);
             else netSend({ t: 'hurt', n: 3, x: p.x, y: p.y, z: p.z });
         }
@@ -2873,6 +3395,7 @@ function tryAttack() {
     if (!hit) return false;
     if (target && target.t < hit.t) return false;
     const tool = ITEMS[heldItem()];
+    hitSound(hit.mob.pos);
     hitMob(hit.mob, tool && tool.dmg ? tool.dmg : HAND_DMG);
     attackCd = 0.35;
     return true;
@@ -2885,6 +3408,7 @@ function finishMining(t) {
     const nearWater = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]
         .some(([dx, dy, dz]) => getBlock(t.x + dx, t.y + dy, t.z + dz) === WATER);
     setBlock(t.x, t.y, t.z, nearWater && !isTorch(t.id) ? WATER : AIR);
+    blockSound(t.id, 'break', centerOf(t.x, t.y, t.z));
     spawnBreakParticles(t.x, t.y, t.z, t.id, envLight(t.x + 0.5, t.y + 0.5, t.z + 0.5));
     popTorches(t.x, t.y, t.z);
     const tool = ITEMS[heldItem()];
@@ -2928,7 +3452,10 @@ function updateMining(dt) {
         return;
     }
     // The arm keeps swinging while the button is held, like hacking at the block
-    if (swingT >= SWING_TIME) startSwing();
+    if (swingT >= SWING_TIME) {
+        startSwing();
+        blockSound(target.id, 'hit', centerOf(target.x, target.y, target.z));
+    }
     if (!mining || mining.x !== target.x || mining.y !== target.y || mining.z !== target.z) {
         mining = { x: target.x, y: target.y, z: target.z, t: 0 };
     }
@@ -2967,6 +3494,7 @@ function useBed(x, y, z) {
         Math.hypot(m.pos.x - x - 0.5, m.pos.y - y, m.pos.z - z - 0.5) < 8);
     if (near) { showToast('Нельзя уснуть: рядом Тени'); return; }
     state = 'sleep';
+    chime(false);
     sleepT = 0;
     sleptThrough = false;
     keys.clear();
@@ -2987,6 +3515,7 @@ function updateSleep(dt) {
     if (sleepT >= SLEEP_TIME) {
         sleepFade.style.opacity = '0';
         state = 'play';
+        chime(true);
         showToast('Доброе утро');
         // If the mouse was released while asleep, wait for a click instead of spinning the view
         if (!fallbackLook && document.pointerLockElement !== canvas) pause();
@@ -2998,10 +3527,12 @@ function useItem() {
     const info = id ? itemInfo(id) : null;
     // Chests, furnaces and beds react to a right click before anything in the hand is used
     if (target && target.id === CHEST) {
+        chestSound(true, centerOf(target.x, target.y, target.z));
         openInventory(chestSlots(target.x, target.y, target.z));
         return;
     }
     if (target && isFurnace(target.id)) {
+        furnaceOpenSound(centerOf(target.x, target.y, target.z));
         openInventory(null, furnaceAt(target.x, target.y, target.z));
         return;
     }
@@ -3011,6 +3542,7 @@ function useItem() {
     }
     if (armorSlotOf(id) >= 0) {
         equipArmor(inv, selected);
+        armorSound();
         startSwing();
         showToast(`Надето: ${info.name}`);
         return;
@@ -3019,6 +3551,7 @@ function useItem() {
         if (player.hp >= MAX_HP) { showToast('Вы сыты'); return; }
         player.hp = Math.min(MAX_HP, player.hp + info.food);
         startEat();
+        eatSound();
         removeItem(id, 1);
         renderHealth();
         showToast(`${info.name}: +${info.food / 2} ♥`);
@@ -3035,6 +3568,7 @@ function useItem() {
         const place = target.ny === 1 ? TORCH : wallTorchFor(-target.nx, -target.nz);
         if (!place) return;
         setBlock(x, y, z, place);
+        torchSound(centerOf(x, y, z));
         startSwing();
         removeItem(id, 1);
         return;
@@ -3060,6 +3594,7 @@ function useItem() {
         f.face = Math.abs(lx) > Math.abs(lz) ? [lx > 0 ? -1 : 1, 0] : [0, lz > 0 ? -1 : 1];
     }
     setBlock(x, y, z, place);
+    blockSound(place, 'place', centerOf(x, y, z));
     if (id === FURNACE) netSendFurnace(chestKey(x, y, z), furnaceAt(x, y, z));
     startSwing();
     removeItem(id, 1);
@@ -3576,7 +4111,11 @@ function applyBlock(msg) {
     net.applying = true;
     try {
         if (chunkLoadedAt(x, z)) {
+            const old = getBlock(x, y, z);
             setBlock(x, y, z, id);
+            // The friend's digging and building sound where it happens
+            if (id === AIR || id === WATER) { if (old !== AIR && old !== WATER) blockSound(old, 'break', centerOf(x, y, z)); }
+            else if (!isFurnace(id) || !isFurnace(old)) blockSound(id, 'place', centerOf(x, y, z));
         } else {
             // Not loaded here: remember it, the chunk picks it up when it loads
             const cx = Math.floor(x / CS), cz = Math.floor(z / CS);
@@ -3653,7 +4192,8 @@ function applyMobs(list) {
         }
         m.tp = [x, y, z]; m.tyaw = yaw;
         if (fl && m.flash <= 0) m.flash = 0.3;
-        if (dy && !m.dying) m.dying = 0.5;
+        if (dy && !m.dying) { m.dying = 0.5; mobSound(m, 'death'); }
+        if (sw && !(m.swing > 0)) mobSound(m, 'attack');
         if (sw) m.swing = 0.3;
         seen.add(id);
     }
@@ -3729,6 +4269,15 @@ function updateAvatar(dt) {
     a.group.rotation.y = remote.yaw + Math.PI; // the model faces +z, a player at yaw 0 looks along -z
     a.head.rotation.x = -remote.pitch * 0.8;
     remote.phase += Math.min(moving, 8) * dt * 2.6;
+    // The friend's footsteps
+    if (remote.alive && moving < 12) {
+        remote.stepD = (remote.stepD || 0) + moving * dt;
+        if (remote.stepD > 1.8) {
+            remote.stepD = 0;
+            const under = blockUnder(remote.pos);
+            if (isSolid(under)) blockSound(under, 'step', remote.pos);
+        }
+    }
     const amt = Math.min(1, moving / 3) * 0.8;
     a.legs.forEach((leg, i) => { leg.rotation.x = Math.sin(remote.phase + i * Math.PI) * amt; });
     a.arms.forEach((arm, i) => { arm.rotation.x = Math.sin(remote.phase + (i + 1) * Math.PI) * amt * 0.8; });
@@ -4630,6 +5179,7 @@ function showMenu(mode) {
     fileRow.hidden = dead || net.role === 'guest';
     importBtn.hidden = !!net.role;
     miscRow.hidden = dead;
+    soundRow.hidden = dead;
     coopBtn.hidden = dead;
     titleBtn.hidden = mode !== 'pause';
     overlayKeys.hidden = true;
@@ -4807,6 +5357,7 @@ function pause() {
 }
 
 function die() {
+    deathSound();
     state = 'dead';
     keys.clear();
     leftHeld = false;
@@ -4832,6 +5383,7 @@ function openInventory(chest, furnace) {
 }
 
 function closeInventory() {
+    if (openChest) chestSound(false, null);
     invEl.hidden = true;
     picked = null;
     openChest = null;
@@ -4901,6 +5453,44 @@ keysBtn.addEventListener('click', () => {
 });
 titleBtn.addEventListener('click', toMainMenu);
 
+// Sound settings: two sliders in the menu and the M key in game
+const volSfx = document.getElementById('vol-sfx');
+const volMusic = document.getElementById('vol-music');
+const soundRow = document.getElementById('sound-row');
+function renderSoundSliders() {
+    volSfx.value = String(audioPrefs.sfx);
+    volMusic.value = String(audioPrefs.music);
+    soundRow.classList.toggle('muted', audioPrefs.muted);
+}
+function setMuted(muted) {
+    initAudio();
+    audioPrefs.muted = muted;
+    applyVolumes();
+    saveAudioPrefs();
+    renderSoundSliders();
+    showToast(muted ? 'Звук выключен (M — включить)' : 'Звук включён');
+}
+for (const [el, k] of [[volSfx, 'sfx'], [volMusic, 'music']]) {
+    el.addEventListener('input', () => {
+        initAudio();
+        audioPrefs[k] = Math.max(0, Math.min(100, +el.value || 0));
+        audioPrefs.muted = false;
+        applyVolumes();
+        renderSoundSliders();
+    });
+    el.addEventListener('change', () => {
+        saveAudioPrefs();
+        if (k === 'sfx') uiTick();
+        // Raising the music plays a phrase soon, so the new level can be heard
+        else if (snd.ctx && audioPrefs.music > 0) snd.nextPhrase = Math.min(snd.nextPhrase, snd.ctx.currentTime + 0.5);
+    });
+}
+renderSoundSliders();
+
+// Soft clicks for buttons and inventory slots
+overlay.addEventListener('click', e => { if (e.target.closest && e.target.closest('button')) uiTick(); });
+invEl.addEventListener('click', e => { if (e.target.closest && e.target.closest('button, .inv-slot')) uiTick(); });
+
 function look(dx, dy) {
     player.yaw -= dx * 0.0022;
     player.pitch -= dy * 0.0022;
@@ -4926,7 +5516,10 @@ canvas.addEventListener('mousedown', e => {
     if (!locked) drag = { button: e.button, moved: 0 };
     if (e.button === 0) {
         startSwing();
-        if (!tryAttack()) leftHeld = true;
+        if (!tryAttack()) {
+            leftHeld = true;
+            if (!target) whooshSound();
+        }
     } else if (e.button === 2 && locked) {
         useItem();
     }
@@ -4957,6 +5550,7 @@ document.addEventListener('keydown', e => {
         if (n >= 1 && n <= 9) select(n - 1);
     }
     if (e.code === 'KeyF' && !e.repeat) { player.fly = !player.fly; player.vel.y = 0; showToast(player.fly ? 'Полёт включён' : 'Полёт выключен'); }
+    if (e.code === 'KeyM' && !e.repeat) setMuted(!audioPrefs.muted);
     if (['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault();
 });
 document.addEventListener('keyup', e => keys.delete(e.code));
@@ -4970,7 +5564,11 @@ window.addEventListener('resize', () => {
     handCam.updateProjectionMatrix();
 });
 window.addEventListener('beforeunload', save);
-document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) save();
+    // Sound pauses with the tab
+    if (snd.ctx) (document.hidden ? snd.ctx.suspend() : snd.ctx.resume()).catch(() => {});
+});
 
 // ---------- Main loop ----------
 let last = performance.now();
@@ -5011,6 +5609,7 @@ function frame(now) {
     const underwater = eyeBlock === WATER;
     waterTint.hidden = !underwater;
     updateSky(underwater);
+    updateAudio(dt, underwater);
     // Torch flames waver a little
     lightUniforms.uFlicker.value = 0.94 + Math.sin(now * 0.011) * 0.03 + Math.sin(now * 0.0237 + 1.3) * 0.03;
 
