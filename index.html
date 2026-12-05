@@ -267,6 +267,13 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     font: 800 34px/1 var(--font-display); letter-spacing: 0.22em; text-align: center; color: var(--accent);
     padding: 12px 0; border-radius: 10px; background: rgba(240, 178, 62, 0.1); user-select: text; -webkit-user-select: text;
 }
+.coop-players {
+    list-style: none; margin: 0; padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 6px 16px;
+    border-radius: 12px; background: rgba(14, 22, 30, 0.85); border: 1px solid var(--line); font-size: 13px; color: var(--ink);
+}
+.coop-players li { display: flex; align-items: center; gap: 7px; }
+.coop-players i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.coop-players small { color: var(--muted); font-size: 12px; }
 .coop .menu-status { text-align: center; }
 .coop .note { text-align: center; }
 .worlds { display: flex; flex-direction: column; gap: 10px; }
@@ -484,7 +491,7 @@ body.touch #info { top: calc(64px + env(safe-area-inset-top, 0px)); right: max(1
             <button id="play-btn" class="primary wide" type="button">Играть</button>
             <button id="new-btn" class="wide" type="button">Новый мир</button>
             <button id="worlds-btn" class="wide" type="button">Готовые миры</button>
-            <button id="coop-btn" class="wide" type="button">Игра вдвоём</button>
+            <button id="coop-btn" class="wide" type="button">Игра с друзьями</button>
             <div class="menu-row" id="file-row">
                 <button id="export-btn" type="button">Сохранить в файл</button>
                 <button id="import-btn" type="button">Загрузить из файла</button>
@@ -503,10 +510,10 @@ body.touch #info { top: calc(64px + env(safe-area-inset-top, 0px)); right: max(1
                 <input id="coop-name" type="text" maxlength="16" placeholder="Игрок" autocomplete="nickname">
             </label>
             <div class="coop-card" id="host-card">
-                <h2>Позвать друга в свой мир</h2>
-                <p>Друг появится рядом с вами. Всё, что он построит, останется в вашем мире.</p>
+                <h2>Позвать друзей в свой мир</h2>
+                <p>Войти по одному коду могут до четырёх друзей. Они появятся рядом с вами, а всё, что они построят, останется в вашем мире.</p>
                 <div class="room-code" id="room-code" hidden aria-label="Код комнаты"></div>
-                <button id="host-btn" type="button" class="primary">Открыть мир для друга</button>
+                <button id="host-btn" type="button" class="primary">Открыть мир для друзей</button>
             </div>
             <div class="coop-card" id="join-card">
                 <h2>Войти в мир друга</h2>
@@ -516,12 +523,13 @@ body.touch #info { top: calc(64px + env(safe-area-inset-top, 0px)); right: max(1
                     <button id="join-btn" type="button" class="primary">Войти</button>
                 </div>
             </div>
+            <ul class="coop-players" id="coop-players" hidden aria-label="Игроки в мире"></ul>
             <p class="menu-status" id="coop-status" role="status"></p>
             <div class="menu-buttons">
                 <button id="coop-leave" class="wide" type="button" hidden>Выйти из мира друга</button>
                 <button id="coop-back" class="wide" type="button">Назад</button>
             </div>
-            <p class="note">Нужен интернет. Бесплатный сервер PeerJS только знакомит два браузера, дальше игра идёт напрямую между ними. Мир, мобы и время идут у хозяина, поэтому ему лучше не закрывать вкладку.</p>
+            <p class="note">Нужен интернет. Бесплатный сервер PeerJS только знакомит браузеры, дальше игра идёт напрямую. Мир, мобы и время идут у хозяина, и все сообщения проходят через него, поэтому ему лучше не закрывать вкладку.</p>
         </div>
         <div class="worlds" id="worlds-panel" hidden>
             <h2 class="worlds-title">Готовые миры</h2>
@@ -3139,22 +3147,41 @@ const mobs = [];
 let mobSeq = 0;
 
 // ---------- Playing together: shared state ----------
-// The host runs the world (mobs, time, furnaces); the guest mirrors it. Each side sends its own
-// actions: block changes, chest and furnace slots, hits, and where its player is.
+// The host runs the world (mobs, time, furnaces); guests mirror it. Every guest talks only to the
+// host, and the host passes each guest's actions on to the others: block changes, chest and furnace
+// slots, and where each player is.
+const MAX_GUESTS = 4;  // five players with the host
 const net = {
     role: null,        // null | 'host' | 'guest'
-    peer: null, conn: null, code: '',
-    connected: false,
-    applying: false,   // true while applying the friend's change, so it isn't sent back
+    peer: null, conn: null, code: '', // conn: a guest's link to the host
+    connected: false,  // host: at least one guest is in; guest: linked to the host
+    myN: 0,            // this player's number in the room: the host is 0, guests 1–4
+    pending: new Set(),// host: links that have not said hello yet
+    applying: false,   // true while applying someone else's change, so it isn't sent back
     posT: 0, mobT: 0, timeT: 0, meT: 0, furnT: 0
 };
-const remote = { pos: new THREE.Vector3(), tp: null, yaw: 0, tyaw: 0, pitch: 0, alive: false, sw: 0,
-                 name: '', pid: '', avatar: null, hw: 0.3, h: 1.8, phase: 0 };
+// Everyone else in the room, by number. At the host each guest also has its link (conn) and player id (pid).
+const others = new Map();
+const SHIRTS = [0xc0574d, 0x4d8fc0, 0x5aa05a, 0xd0a040, 0x8a5cc0];
+function makeOther(n, name) {
+    return { n, name, pid: '', conn: null, pos: new THREE.Vector3(), tp: null, yaw: 0, tyaw: 0, pitch: 0,
+             alive: false, sw: 0, avatar: null, hw: 0.3, h: 1.8, phase: 0, stepD: 0 };
+}
 const remoteMobs = new Map(); // guest: host mob id -> local copy
 let guestStore = {};          // host: what each visiting friend carried, by their player id
+function sendOn(conn, msg) {
+    try { conn.send(msg); } catch (e) { /* the close handler deals with a dead link */ }
+}
+// To the host from a guest, or from the host to every guest
 function netSend(msg) {
-    if (!net.connected || !net.conn) return;
-    try { net.conn.send(msg); } catch (e) { /* the close handler deals with a dead link */ }
+    if (!net.connected) return;
+    if (net.role === 'guest') { if (net.conn) sendOn(net.conn, msg); return; }
+    for (const o of others.values()) if (o.conn) sendOn(o.conn, msg);
+}
+// Host: to one guest, or to every guest but one
+function netSendTo(o, msg) { if (o && o.conn) sendOn(o.conn, msg); }
+function netSendExcept(skip, msg) {
+    for (const o of others.values()) if (o !== skip && o.conn) sendOn(o.conn, msg);
 }
 
 function boxPart(parent, w, h, d, color, x, y, z, glow, list) {
@@ -3247,17 +3274,18 @@ function clearMobs() {
     while (mobs.length) removeMob(mobs[0]);
 }
 
-// byPlayer: true for this player, 'remote' for the friend (their loot is sent over)
+// byPlayer: true for this player, or the guest who struck the blow (their loot is sent over)
 function killMob(m, byPlayer) {
     m.dying = 0.5;
     mobSound(m, 'death');
     if (byPlayer && m.type === 'boar') {
         const loot = [[MEAT, 1 + Math.floor(Math.random() * 2)], [HIDE, 1]];
-        if (byPlayer === 'remote') netSend({ t: 'gain', items: loot });
+        if (byPlayer !== true) netSendTo(byPlayer, { t: 'gain', items: loot });
         else for (const [id, n] of loot) gain(id, n);
     }
 }
 
+// by: nothing for this player, or the guest whose blow the host received
 function hitMob(m, dmg, by) {
     if (m.dying) return;
     if (m.remote) {
@@ -3267,7 +3295,7 @@ function hitMob(m, dmg, by) {
         mobSound(m, 'hurt');
         return;
     }
-    const from = by === 'remote' ? remote.pos : player.pos;
+    const from = by ? by.pos : player.pos;
     m.hp -= dmg;
     m.flash = 0.3;
     if (m.hp > 0) mobSound(m, 'hurt');
@@ -3275,7 +3303,7 @@ function hitMob(m, dmg, by) {
     const d = Math.hypot(dx, dz) || 1;
     m.vel.x = dx / d * 7; m.vel.z = dz / d * 7; m.vel.y = 5;
     if (!MOB_TYPES[m.type].hostile) m.fleeT = 4;
-    if (m.hp <= 0) killMob(m, by === 'remote' ? 'remote' : true);
+    if (m.hp <= 0) killMob(m, by || true);
 }
 
 function angleLerp(a, b, t) {
@@ -3295,13 +3323,16 @@ function updateMob(m, dt) {
         return;
     }
 
-    // Mobs go after (and flee from) whichever player is closer; the friend counts when hosting
-    let tp = player.pos, local = true;
+    // Mobs go after (and flee from) whichever player is closest; guests count when hosting
+    let tp = player.pos, victim = null;
     let alive = state === 'play' || state === 'inventory';
-    if (net.role === 'host' && remote.alive) {
-        const dl = Math.hypot(player.pos.x - p.x, player.pos.z - p.z);
-        const dr = Math.hypot(remote.pos.x - p.x, remote.pos.z - p.z);
-        if (dr < dl || !alive) { tp = remote.pos; local = false; alive = true; }
+    if (net.role === 'host') {
+        let best = alive ? Math.hypot(player.pos.x - p.x, player.pos.z - p.z) : Infinity;
+        for (const o of others.values()) {
+            if (!o.alive || !o.tp) continue;
+            const d = Math.hypot(o.pos.x - p.x, o.pos.z - p.z);
+            if (d < best) { best = d; tp = o.pos; victim = o; alive = true; }
+        }
     }
     const dx = tp.x - p.x, dz = tp.z - p.z;
     const dist = Math.hypot(dx, dz) || 0.001;
@@ -3317,8 +3348,8 @@ function updateMob(m, dt) {
             m.attackCd = 1;
             m.swing = 0.3;
             mobSound(m, 'attack');
-            if (local) hurtPlayer(3, p);
-            else netSend({ t: 'hurt', n: 3, x: p.x, y: p.y, z: p.z });
+            if (!victim) hurtPlayer(3, p);
+            else netSendTo(victim, { t: 'hurt', n: 3, x: p.x, y: p.y, z: p.z });
         }
     } else if (m.fleeT > 0) {
         m.fleeT -= dt;
@@ -3410,23 +3441,29 @@ function spawnMobs(dt) {
     spawnTimer -= dt;
     if (spawnTimer > 0) return;
     spawnTimer = 1.5;
+    // Mobs appear around a player picked at random, and there are more of them with more players
+    const centers = [];
+    if (state === 'play' || state === 'inventory') centers.push(player.pos);
+    if (net.role === 'host') for (const o of others.values()) if (o.alive && o.tp) centers.push(o.pos);
+    const c = centers.length ? centers[Math.floor(Math.random() * centers.length)] : player.pos;
+    const extra = Math.max(0, centers.length - 1) * 2;
     let hostiles = 0, boars = 0;
     for (const m of mobs) { if (MOB_TYPES[m.type].hostile) hostiles++; else boars++; }
-    if (hostiles < 6) {
-        if (daylight < 0.35) trySpawn('shade', 16, 30);
-        else trySpawnInCave();
+    if (hostiles < 6 + extra) {
+        if (daylight < 0.35) trySpawn('shade', 16, 30, c);
+        else trySpawnInCave(c);
     }
-    if (boars < 5) trySpawn('boar', 20, 44);
+    if (boars < 5 + extra) trySpawn('boar', 20, 44, c);
 }
 
 // Caves are dark at any hour, so shades can appear there in daytime too
-function trySpawnInCave() {
+function trySpawnInCave(c = player.pos) {
     const a = Math.random() * Math.PI * 2, r = 12 + Math.random() * 14;
-    const x = Math.floor(player.pos.x + Math.cos(a) * r);
-    const z = Math.floor(player.pos.z + Math.sin(a) * r);
+    const x = Math.floor(c.x + Math.cos(a) * r);
+    const z = Math.floor(c.z + Math.sin(a) * r);
     if (!chunkLoadedAt(x, z)) return;
     const ceiling = topOpaque(x, z);
-    let y = Math.floor(player.pos.y) + Math.floor(Math.random() * 17) - 8;
+    let y = Math.floor(c.y) + Math.floor(Math.random() * 17) - 8;
     y = Math.min(y, ceiling - 1);
     for (let i = 0; i < 12 && y > 1; i++, y--) {
         if (getBlock(x, y, z) === AIR && getBlock(x, y + 1, z) === AIR && isSolid(getBlock(x, y - 1, z))) {
@@ -3437,10 +3474,10 @@ function trySpawnInCave() {
     }
 }
 
-function trySpawn(type, rmin, rmax) {
+function trySpawn(type, rmin, rmax, c = player.pos) {
     const a = Math.random() * Math.PI * 2, r = rmin + Math.random() * (rmax - rmin);
-    const x = Math.floor(player.pos.x + Math.cos(a) * r);
-    const z = Math.floor(player.pos.z + Math.sin(a) * r);
+    const x = Math.floor(c.x + Math.cos(a) * r);
+    const z = Math.floor(c.z + Math.sin(a) * r);
     if (!chunkLoadedAt(x, z)) return;
     let y = H - 1;
     while (y > 0 && getBlock(x, y, z) === AIR) y--;
@@ -3711,7 +3748,7 @@ function useItem() {
         return;
     }
     const bodies = [player, ...mobs];
-    if (net.connected && remote.alive) bodies.push(remote);
+    if (net.connected) for (const o of others.values()) if (o.alive && o.tp) bodies.push(o);
     for (const b of bodies) {
         const p = b.pos;
         if (x < p.x + b.hw && x + 1 > p.x - b.hw && y < p.y + b.h && y + 1 > p.y && z < p.z + b.hw && z + 1 > p.z - b.hw) return;
@@ -4162,12 +4199,12 @@ function importWorld(text) {
 }
 
 // ---------- Playing together: connection ----------
-// PeerJS's free server only introduces the two browsers; after that, messages go straight between them
+// PeerJS's free server only introduces the browsers; after that, messages go straight between each guest and the host
 const PEERJS_URL = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
 const ROOM_PREFIX = 'kubomir-room-';
 const ROOM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_LEN = 5;
-const NET_VERSION = 2;
+const NET_VERSION = 3;
 const PROFILE_KEY = 'kubomir-profile';
 
 function randomToken(n, alphabet) {
@@ -4250,13 +4287,13 @@ const validPos = p => p && finite(p.x) && finite(p.y) && finite(p.z) && Math.abs
 
 function keyOfChest(slots) { for (const k in chestStore) if (chestStore[k] === slots) return k; return null; }
 function keyOfFurnace(f) { for (const k in furnaceStore) if (furnaceStore[k] === f) return k; return null; }
-function netSendFurnace(k, f) {
-    netSend({ t: 'f', k, s: slotsOut(f.slots), b: f.burn, m: f.burnMax, p: f.prog, face: f.face });
-}
+const furnaceMsg = (k, f) => ({ t: 'f', k, s: slotsOut(f.slots), b: f.burn, m: f.burnMax, p: f.prog, face: f.face });
+function netSendFurnace(k, f) { netSend(furnaceMsg(k, f)); }
 
+// The apply functions return true when the change was taken, so the host can pass it on
 function applyBlock(msg) {
     const { x, y, z, id } = msg;
-    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || y < 0 || y >= H || !validBlockId(id)) return;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) || y < 0 || y >= H || !validBlockId(id)) return false;
     net.applying = true;
     try {
         if (chunkLoadedAt(x, z)) {
@@ -4274,36 +4311,38 @@ function applyBlock(msg) {
     } finally {
         net.applying = false;
     }
+    return true;
 }
 
 function applyChest(msg) {
     const xyz = parseKey(msg.k);
-    if (!xyz) return;
+    if (!xyz) return false;
     if (msg.s === null) {
         const old = chestStore[msg.k];
         delete chestStore[msg.k];
         if (old && openChest === old && state === 'inventory') closeInventory();
-        return;
+        return true;
     }
     const s = sanitizeSlots(msg.s, CHEST_SLOTS);
-    if (!s) return;
+    if (!s) return false;
     const dst = chestSlots(xyz[0], xyz[1], xyz[2]);
     setSlotsInPlace(dst, s);
     saveSoon();
     if (openChest === dst) renderInventory();
+    return true;
 }
 
 function applyFurnace(msg) {
     const xyz = parseKey(msg.k);
-    if (!xyz) return;
+    if (!xyz) return false;
     if (msg.gone) {
         const old = furnaceStore[msg.k];
         delete furnaceStore[msg.k];
         if (old && openFurnace === old && state === 'inventory') closeInventory();
-        return;
+        return true;
     }
     const s = sanitizeSlots(msg.s, 3);
-    if (!s) return;
+    if (!s) return false;
     const f = furnaceAt(xyz[0], xyz[1], xyz[2]);
     setSlotsInPlace(f.slots, s);
     if (validFace(msg.face) && (msg.face[0] !== f.face[0] || msg.face[1] !== f.face[1])) {
@@ -4318,6 +4357,7 @@ function applyFurnace(msg) {
     }
     saveSoon();
     if (openFurnace === f) renderInventory();
+    return true;
 }
 
 const r2 = v => Math.round(v * 100) / 100;
@@ -4351,11 +4391,11 @@ function applyMobs(list) {
     }
 }
 
-// The friend: a blocky figure with a name over the head
-function buildAvatar() {
-    removeAvatar();
+// Another player: a blocky figure with a name over the head; the shirt colour tells players apart
+function buildAvatar(o) {
+    removeAvatar(o);
     const g = new THREE.Group(), mats = [];
-    const shirt = net.role === 'host' ? 0x4d8fc0 : 0xc0574d; // guests wear blue, hosts red
+    const shirt = SHIRTS[o.n % SHIRTS.length];
     const legs = [], arms = [];
     for (const x of [0.12, -0.12]) {
         const pv = limb(g, x, 0.75, 0);
@@ -4383,7 +4423,7 @@ function buildAvatar() {
     c.font = '600 30px Inter, system-ui, sans-serif';
     c.textAlign = 'center'; c.textBaseline = 'middle';
     c.fillStyle = '#eef3ef';
-    c.fillText(remote.name || 'Игрок', 128, 33);
+    c.fillText(o.name || 'Игрок', 128, 33);
     const tex = new THREE.CanvasTexture(cv);
     const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
     label.scale.set(1.6, 0.4, 1);
@@ -4391,47 +4431,58 @@ function buildAvatar() {
     g.add(label);
     g.visible = false;
     scene.add(g);
-    remote.avatar = { group: g, legs, arms, head, mats, label };
+    o.avatar = { group: g, legs, arms, head, mats, label };
 }
-function removeAvatar() {
-    const a = remote.avatar;
+function removeAvatar(o) {
+    const a = o.avatar;
     if (!a) return;
     scene.remove(a.group);
-    a.group.traverse(o => {
-        if (o.geometry) o.geometry.dispose();
-        if (o.material) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); }
+    a.group.traverse(p => {
+        if (p.geometry) p.geometry.dispose();
+        if (p.material) { if (p.material.map) p.material.map.dispose(); p.material.dispose(); }
     });
-    remote.avatar = null;
+    o.avatar = null;
 }
-function updateAvatar(dt) {
-    const a = remote.avatar;
+function clearOthers() {
+    for (const o of others.values()) removeAvatar(o);
+    others.clear();
+}
+function updateAvatar(o, dt) {
+    const a = o.avatar;
     if (!a) return;
-    a.group.visible = remote.alive && !!remote.tp;
-    if (!remote.tp) return;
-    const k = Math.min(1, dt * 12), ox = remote.pos.x, oz = remote.pos.z;
-    remote.pos.x += (remote.tp[0] - remote.pos.x) * k;
-    remote.pos.y += (remote.tp[1] - remote.pos.y) * k;
-    remote.pos.z += (remote.tp[2] - remote.pos.z) * k;
-    remote.yaw = angleLerp(remote.yaw, remote.tyaw, k);
-    const moving = Math.hypot(remote.pos.x - ox, remote.pos.z - oz) / Math.max(dt, 1e-3);
-    a.group.position.copy(remote.pos);
-    a.group.rotation.y = remote.yaw + Math.PI; // the model faces +z, a player at yaw 0 looks along -z
-    a.head.rotation.x = -remote.pitch * 0.8;
-    remote.phase += Math.min(moving, 8) * dt * 2.6;
-    // The friend's footsteps
-    if (remote.alive && moving < 12) {
-        remote.stepD = (remote.stepD || 0) + moving * dt;
-        if (remote.stepD > 1.8) {
-            remote.stepD = 0;
-            const under = blockUnder(remote.pos);
-            if (isSolid(under)) blockSound(under, 'step', remote.pos);
+    a.group.visible = o.alive && !!o.tp;
+    if (!o.tp) return;
+    const k = Math.min(1, dt * 12), ox = o.pos.x, oz = o.pos.z;
+    o.pos.x += (o.tp[0] - o.pos.x) * k;
+    o.pos.y += (o.tp[1] - o.pos.y) * k;
+    o.pos.z += (o.tp[2] - o.pos.z) * k;
+    o.yaw = angleLerp(o.yaw, o.tyaw, k);
+    const moving = Math.hypot(o.pos.x - ox, o.pos.z - oz) / Math.max(dt, 1e-3);
+    a.group.position.copy(o.pos);
+    a.group.rotation.y = o.yaw + Math.PI; // the model faces +z, a player at yaw 0 looks along -z
+    a.head.rotation.x = -o.pitch * 0.8;
+    o.phase += Math.min(moving, 8) * dt * 2.6;
+    // Their footsteps
+    if (o.alive && moving < 12) {
+        o.stepD += moving * dt;
+        if (o.stepD > 1.8) {
+            o.stepD = 0;
+            const under = blockUnder(o.pos);
+            if (isSolid(under)) blockSound(under, 'step', o.pos);
         }
     }
     const amt = Math.min(1, moving / 3) * 0.8;
-    a.legs.forEach((leg, i) => { leg.rotation.x = Math.sin(remote.phase + i * Math.PI) * amt; });
-    a.arms.forEach((arm, i) => { arm.rotation.x = Math.sin(remote.phase + (i + 1) * Math.PI) * amt * 0.8; });
-    remote.sw = Math.max(0, remote.sw - dt);
-    if (remote.sw > 0) a.arms[0].rotation.x = -1.3 * Math.sin((remote.sw / 0.3) * Math.PI);
+    a.legs.forEach((leg, i) => { leg.rotation.x = Math.sin(o.phase + i * Math.PI) * amt; });
+    a.arms.forEach((arm, i) => { arm.rotation.x = Math.sin(o.phase + (i + 1) * Math.PI) * amt * 0.8; });
+    o.sw = Math.max(0, o.sw - dt);
+    if (o.sw > 0) a.arms[0].rotation.x = -1.3 * Math.sin((o.sw / 0.3) * Math.PI);
+}
+function setPos(o, msg) {
+    if (!o.tp) o.pos.set(msg.x, msg.y, msg.z);
+    o.tp = [msg.x, msg.y, msg.z];
+    o.tyaw = msg.yaw; o.pitch = msg.pitch;
+    o.alive = !!msg.al;
+    if (msg.sw && o.sw <= 0) o.sw = 0.3;
 }
 
 function sendMe() {
@@ -4442,12 +4493,12 @@ function sendMe() {
 }
 
 function netUpdate(dt) {
-    updateAvatar(dt);
+    for (const o of others.values()) updateAvatar(o, dt);
     if (!net.connected) return;
     net.posT -= dt;
     if (net.posT <= 0) {
         net.posT = 0.1;
-        netSend({ t: 'p', x: r2(player.pos.x), y: r2(player.pos.y), z: r2(player.pos.z), yaw: r2(player.yaw),
+        netSend({ t: 'p', n: net.myN, x: r2(player.pos.x), y: r2(player.pos.y), z: r2(player.pos.z), yaw: r2(player.yaw),
                   pitch: r2(player.pitch), sw: swingT < SWING_TIME * 0.5 ? 1 : 0, al: state === 'dead' ? 0 : 1 });
     }
     if (net.role === 'host') {
@@ -4466,76 +4517,160 @@ function netUpdate(dt) {
     }
 }
 
-function onNetData(msg) {
+// Who is in the room, host first; the guests draw everyone from this list
+function roster() {
+    const l = [[0, myName()]];
+    for (const o of others.values()) l.push([o.n, o.name]);
+    return l;
+}
+const playerNames = () => [...others.values()].map(o => o.name).join(', ');
+function applyRoster(list, quiet) {
+    if (!Array.isArray(list)) return;
+    const seen = new Set();
+    for (const a of list.slice(0, MAX_GUESTS + 1)) {
+        if (!Array.isArray(a) || !Number.isInteger(a[0]) || a[0] < 0 || a[0] > MAX_GUESTS || a[0] === net.myN) continue;
+        const n = a[0], name = cleanName(a[1]) || (n ? 'Игрок' : 'Друг');
+        seen.add(n);
+        let o = others.get(n);
+        if (!o) {
+            o = makeOther(n, name);
+            others.set(n, o);
+            buildAvatar(o);
+            if (!quiet) showToast(`${name} вошёл в мир`);
+        } else if (o.name !== name) {
+            o.name = name;
+            buildAvatar(o);
+        }
+    }
+    for (const [n, o] of others) {
+        if (seen.has(n)) continue;
+        removeAvatar(o);
+        others.delete(n);
+        if (!quiet) showToast(`${o.name} вышел из игры`);
+    }
+    updateCoopUI();
+}
+
+function onNetData(msg, from) {
     if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
-    const host = net.role === 'host', guest = net.role === 'guest';
+    if (net.role === 'host') { if (from) onGuestData(msg, from); }
+    else if (net.role === 'guest' || net.joining) onHostData(msg);
+}
+
+// Host: a message from one guest; what changes the world is passed on to the other guests
+function onGuestData(msg, o) {
+    if (msg.t === 'hello') { onHello(msg, o); return; }
+    if (others.get(o.n) !== o) return; // not in the room yet
     switch (msg.t) {
-        case 'hello': if (host) onHello(msg); break;
-        case 'welcome': if (net.joining) onWelcome(msg); break;
-        case 'full': if (net.joining) failNet('В этом мире уже играет гость'); break;
-        case 'refuse': if (net.joining) failNet('У друга другая версия игры. Обновите страницу у обоих'); break;
         case 'p':
-            if (!net.connected || ![msg.x, msg.y, msg.z, msg.yaw, msg.pitch].every(finite)) break;
-            if (!remote.tp) remote.pos.set(msg.x, msg.y, msg.z);
-            remote.tp = [msg.x, msg.y, msg.z];
-            remote.tyaw = msg.yaw; remote.pitch = msg.pitch;
-            remote.alive = !!msg.al;
-            if (msg.sw && remote.sw <= 0) remote.sw = 0.3;
+            if (![msg.x, msg.y, msg.z, msg.yaw, msg.pitch].every(finite)) break;
+            setPos(o, msg);
+            netSendExcept(o, { t: 'p', n: o.n, x: msg.x, y: msg.y, z: msg.z, yaw: msg.yaw, pitch: msg.pitch, sw: msg.sw ? 1 : 0, al: msg.al ? 1 : 0 });
             break;
+        case 'b': if (applyBlock(msg)) netSendExcept(o, { t: 'b', x: msg.x, y: msg.y, z: msg.z, id: msg.id }); break;
+        case 'c':
+            if (applyChest(msg)) netSendExcept(o, { t: 'c', k: msg.k, s: msg.s === null ? null : slotsOut(chestStore[msg.k]) });
+            break;
+        case 'f':
+            if (applyFurnace(msg)) {
+                const f = furnaceStore[msg.k];
+                netSendExcept(o, msg.gone || !f ? { t: 'f', k: msg.k, gone: 1 } : furnaceMsg(msg.k, f));
+            }
+            break;
+        case 'hit':
+            if (Number.isInteger(msg.id) && finite(msg.dmg)) {
+                const m = mobs.find(q => q.nid === msg.id && !q.remote);
+                if (m) hitMob(m, Math.max(0, Math.min(20, msg.dmg)), o);
+            }
+            break;
+        case 'me': if (o.pid) storeGuest(o, msg); break;
+        case 'bye': dropGuest(o); break;
+    }
+}
+
+// Guest: a message from the host
+function onHostData(msg) {
+    switch (msg.t) {
+        case 'welcome': if (net.joining) onWelcome(msg); break;
+        case 'full': if (net.joining) failNet(`В этом мире уже ${MAX_GUESTS + 1} игроков, больше не поместится`); break;
+        case 'refuse': if (net.joining) failNet('У друга другая версия игры. Обновите страницу у обоих'); break;
+        case 'roster': if (net.connected) applyRoster(msg.l, false); break;
+        case 'p': {
+            if (!net.connected || ![msg.x, msg.y, msg.z, msg.yaw, msg.pitch].every(finite)) break;
+            const o = others.get(Number.isInteger(msg.n) ? msg.n : 0);
+            if (o) setPos(o, msg);
+            break;
+        }
         case 'b': if (net.connected) applyBlock(msg); break;
         case 'c': if (net.connected) applyChest(msg); break;
         case 'f': if (net.connected) applyFurnace(msg); break;
-        case 'time': if (guest && finite(msg.d)) dayTime = ((msg.d % 1) + 1) % 1; break;
-        case 'm': if (guest) applyMobs(msg.l); break;
-        case 'hit':
-            if (host && Number.isInteger(msg.id) && finite(msg.dmg)) {
-                const m = mobs.find(o => o.nid === msg.id && !o.remote);
-                if (m) hitMob(m, Math.max(0, Math.min(20, msg.dmg)), 'remote');
-            }
-            break;
+        case 'time': if (net.connected && finite(msg.d)) dayTime = ((msg.d % 1) + 1) % 1; break;
+        case 'm': if (net.connected) applyMobs(msg.l); break;
         case 'hurt':
-            if (guest && finite(msg.n) && [msg.x, msg.y, msg.z].every(finite)) hurtPlayer(Math.max(0, Math.min(10, msg.n)), { x: msg.x, y: msg.y, z: msg.z });
+            if (net.connected && finite(msg.n) && [msg.x, msg.y, msg.z].every(finite)) hurtPlayer(Math.max(0, Math.min(10, msg.n)), { x: msg.x, y: msg.y, z: msg.z });
             break;
         case 'gain':
-            if (guest && Array.isArray(msg.items)) {
+            if (net.connected && Array.isArray(msg.items)) {
                 for (const it of msg.items.slice(0, 4)) {
                     if (Array.isArray(it) && validItemId(it[0]) && Number.isInteger(it[1]) && it[1] > 0 && it[1] <= 8) gain(it[0], it[1]);
                 }
             }
             break;
-        case 'me': if (host && remote.pid) storeGuest(msg); break;
-        case 'bye': onNetClose(); break;
+        case 'bye': onHostClose(); break;
     }
 }
 
-function onHello(msg) {
-    if (net.connected) return;
-    if (msg.v !== NET_VERSION) {
-        try { net.conn.send({ t: 'refuse' }); } catch (e) { /* ignore */ }
-        return;
-    }
-    clearTimeout(net.helloTimer);
+function onHello(msg, o) {
+    if (!net.pending.has(o)) return;
+    if (msg.v !== NET_VERSION) { sendOn(o.conn, { t: 'refuse' }); return; }
+    let n = 1;
+    while (others.has(n)) n++;
+    if (n > MAX_GUESTS) { sendOn(o.conn, { t: 'full' }); return; }
+    clearTimeout(o.helloTimer);
+    net.pending.delete(o);
+    const pid = typeof msg.pid === 'string' ? msg.pid.slice(0, 32) : '';
+    o.n = n;
+    o.name = cleanName(msg.name) || 'Друг';
+    // Two tabs of one browser share an id: only the first one gets its things back and kept
+    o.pid = pid && ![...others.values()].some(g => g.pid === pid) ? pid : '';
+    o.tp = null; o.alive = false;
+    others.set(n, o);
     net.connected = true;
-    remote.name = cleanName(msg.name) || 'Друг';
-    remote.pid = typeof msg.pid === 'string' ? msg.pid.slice(0, 32) : '';
-    remote.tp = null; remote.alive = false;
     const d = saveData();
-    netSend({
-        t: 'welcome', v: NET_VERSION, name: myName(),
+    netSendTo(o, {
+        t: 'welcome', v: NET_VERSION, name: myName(), n, players: roster(),
         world: { seed: d.seed, kind: d.kind, edits: d.edits, dayTime: d.dayTime, chests: d.chests, furnaces: d.furnaces, spawn: player.spawn },
-        you: (remote.pid && guestStore[remote.pid]) || null,
+        you: (o.pid && guestStore[o.pid]) || null,
         host: { x: player.pos.x, y: player.pos.y, z: player.pos.z }
     });
-    buildAvatar();
-    showToast(`${remote.name} вошёл в ваш мир`);
-    setCoopStatus(`${remote.name} в вашем мире`);
+    netSendExcept(o, { t: 'roster', l: roster() });
+    buildAvatar(o);
+    showToast(`${o.name} вошёл в ваш мир`);
+    setCoopStatus(`В вашем мире: ${playerNames()}`);
     updateCoopUI();
 }
 
-function storeGuest(msg) {
+// Host: a guest left or the link broke
+function dropGuest(o) {
+    clearTimeout(o.helloTimer);
+    const conn = o.conn;
+    o.conn = null;
+    try { if (conn) conn.close(); } catch (e) { /* ignore */ }
+    if (net.pending.delete(o) || others.get(o.n) !== o) return;
+    others.delete(o.n);
+    removeAvatar(o);
+    net.connected = others.size > 0;
+    netSend({ t: 'roster', l: roster() });
+    showToast(`${o.name} вышел из игры`);
+    setCoopStatus(`${o.name} вышел. ` + (others.size ? `В вашем мире: ${playerNames()}` : `Комната ${net.code} открыта`));
+    saveSoon();
+    updateCoopUI();
+}
+
+function storeGuest(o, msg) {
     const inv27 = sanitizeSlots(msg.inv, 27);
     if (!inv27) return;
-    guestStore[remote.pid] = {
+    guestStore[o.pid] = {
         inv: slotsOut(inv27),
         armor: Array.isArray(msg.armor) ? msg.armor.slice(0, 4).map((id, slot) => armorSlotOf(id) === slot ? id : null) : [null, null, null, null],
         hp: finite(msg.hp) ? Math.max(1, Math.min(MAX_HP, Math.round(msg.hp))) : MAX_HP,
@@ -4551,13 +4686,18 @@ function onWelcome(msg) {
     clearTimeout(net.joinTimer);
     const you = msg.you && typeof msg.you === 'object' ? msg.you : {};
     const youInv = sanitizeSlots(you.inv, 27);
+    const myN = Number.isInteger(msg.n) && msg.n >= 1 && msg.n <= MAX_GUESTS ? msg.n : 1;
     let start = validPos(you.pos) ? you.pos : null;
-    if (!start && validPos(msg.host)) start = { x: msg.host.x + 1.2, y: msg.host.y + 0.1, z: msg.host.z, yaw: 0, pitch: 0 };
+    // Newcomers appear on different sides of the host
+    const side = (myN - 1) * Math.PI / 2;
+    if (!start && validPos(msg.host)) {
+        start = { x: msg.host.x + Math.cos(side) * 1.2, y: msg.host.y + 0.1, z: msg.host.z + Math.sin(side) * 1.2, yaw: 0, pitch: 0 };
+    }
     net.role = 'guest';
     net.joining = false;
     net.connected = true;
-    remote.name = cleanName(msg.name) || 'Друг';
-    remote.tp = null; remote.alive = false;
+    net.myN = myN;
+    const hostName = cleanName(msg.name) || 'Друг';
     startWorld({
         seed: w.seed, kind: isWorldKind(w.kind) ? w.kind : 'normal', edits: sanitizeEdits(w.edits), dayTime: finite(w.dayTime) ? w.dayTime : 0.3,
         chests: sanitizeChests(w.chests), furnaces: sanitizeFurnaces(w.furnaces),
@@ -4568,28 +4708,25 @@ function onWelcome(msg) {
         player: start
     });
     remoteMobs.clear();
-    buildAvatar();
+    clearOthers();
+    applyRoster(Array.isArray(msg.players) ? msg.players : [], true);
+    if (!others.has(0)) { const h = makeOther(0, hostName); others.set(0, h); buildAvatar(h); }
     state = 'menu';
     showMenu('title');
     playBtn.textContent = 'Играть';
-    setMenuStatus(`Вы в мире игрока ${remote.name}. Нажмите «Играть»`);
+    const host = others.get(0).name;
+    const rest = [...others.values()].filter(o => o.n !== 0).map(o => o.name).join(', ');
+    setMenuStatus(`Вы в мире игрока ${host}${rest ? `. Здесь уже: ${rest}` : ''}. Нажмите «Играть»`);
+    setCoopStatus(`Вы в мире игрока ${host}`);
+    updateCoopUI();
 }
 
-function onNetClose() {
-    const wasGuest = net.role === 'guest', wasConnected = net.connected, name = remote.name;
-    if (net.joining && !wasConnected) { failNet('Не удалось подключиться. Проверьте код и попробуйте ещё раз'); return; }
-    net.connected = false;
-    net.conn = null;
-    removeAvatar();
-    remote.alive = false; remote.tp = null;
-    if (wasGuest) {
-        endVisit(`Связь с миром игрока ${name} прервалась. Вы вернулись в свой мир`);
-    } else if (net.role === 'host' && wasConnected) {
-        showToast(`${name} вышел из игры`);
-        setCoopStatus(`${name} вышел. Комната ${net.code} открыта`);
-        saveSoon();
-        updateCoopUI();
-    }
+// Guest: the link to the host is gone
+function onHostClose() {
+    if (net.joining && !net.connected) { failNet('Не удалось подключиться. Проверьте код и попробуйте ещё раз'); return; }
+    if (net.role !== 'guest') return;
+    const host = others.get(0);
+    endVisit(`Связь с миром игрока ${host ? host.name : 'друга'} прервалась. Вы вернулись в свой мир`);
 }
 
 // Guest goes home: the own world comes back from this browser's save
@@ -4597,8 +4734,9 @@ function endVisit(text) {
     net.role = null;
     net.connected = false;
     net.joining = false;
+    net.myN = 0;
     destroyPeer();
-    removeAvatar();
+    clearOthers();
     invEl.hidden = true;
     openChest = null; openFurnace = null; picked = null;
     sleepFade.style.opacity = '0';
@@ -4617,8 +4755,11 @@ function endVisit(text) {
 function destroyPeer() {
     const { conn, peer } = net;
     net.conn = null; net.peer = null; net.code = '';
-    clearTimeout(net.joinTimer); clearTimeout(net.helloTimer);
-    try { if (conn) conn.close(); } catch (e) { /* ignore */ }
+    clearTimeout(net.joinTimer);
+    const links = [conn];
+    for (const o of [...others.values(), ...net.pending]) { clearTimeout(o.helloTimer); links.push(o.conn); o.conn = null; }
+    net.pending.clear();
+    for (const c of links) { try { if (c) c.close(); } catch (e) { /* ignore */ } }
     try { if (peer) peer.destroy(); } catch (e) { /* ignore */ }
 }
 
@@ -4627,7 +4768,7 @@ function failNet(text) {
     if (wasGuest) { endVisit(text); return; }
     destroyPeer();
     net.role = null; net.connected = false; net.joining = false;
-    removeAvatar();
+    clearOthers();
     setCoopStatus(text, true);
     updateCoopUI();
 }
@@ -4635,7 +4776,7 @@ function failNet(text) {
 function netErrorText(e) {
     switch (e && e.type) {
         case 'peer-unavailable': return 'Комната не найдена. Проверьте код';
-        case 'browser-incompatible': return 'Этот браузер не поддерживает игру вдвоём';
+        case 'browser-incompatible': return 'Этот браузер не поддерживает игру по сети';
         case 'unavailable-id': return 'Не удалось открыть комнату. Попробуйте ещё раз';
         case 'network': case 'server-error': case 'socket-error': case 'socket-closed':
             return 'Нет связи с сервером соединений. Проверьте интернет';
@@ -4660,10 +4801,13 @@ function loadPeerLib() {
     return peerLib;
 }
 
-function bindConn(conn) {
-    conn.on('data', d => { if (conn === net.conn) onNetData(d); });
-    conn.on('close', () => { if (conn === net.conn) onNetClose(); });
-    conn.on('error', () => { if (conn === net.conn) onNetClose(); });
+// o: the guest at the host's end of the link; none for a guest's link to the host
+function bindConn(conn, o) {
+    const live = () => o ? o.conn === conn : conn === net.conn;
+    conn.on('data', d => { if (live()) onNetData(d, o); });
+    const closed = () => { if (!live()) return; if (o) dropGuest(o); else onHostClose(); };
+    conn.on('close', closed);
+    conn.on('error', closed);
 }
 
 async function hostGame() {
@@ -4673,6 +4817,7 @@ async function hostGame() {
     try { Peer = await loadPeerLib(); } catch (e) { setCoopStatus('Не удалось загрузить модуль связи. Проверьте интернет', true); return; }
     if (net.role || net.joining) return;
     net.role = 'host';
+    net.myN = 0;
     save();
     openRoom(Peer, 0);
     updateCoopUI();
@@ -4681,17 +4826,17 @@ async function hostGame() {
 function openRoom(Peer, attempt) {
     const code = randomToken(ROOM_CODE_LEN, ROOM_ALPHABET);
     let peer;
-    try { peer = new Peer(ROOM_PREFIX + code); } catch (e) { failNet('Этот браузер не поддерживает игру вдвоём'); return; }
+    try { peer = new Peer(ROOM_PREFIX + code); } catch (e) { failNet('Этот браузер не поддерживает игру по сети'); return; }
     net.peer = peer;
     peer.on('open', () => {
         if (peer !== net.peer) return;
         net.code = code;
-        setCoopStatus('Скажите другу этот код. Ждём подключения…');
+        setCoopStatus(`Скажите этот код друзьям, войти могут до ${MAX_GUESTS}. Ждём подключения…`);
         updateCoopUI();
     });
     peer.on('connection', conn => { if (peer === net.peer) acceptGuest(conn); });
     peer.on('disconnected', () => {
-        // Lost the introduction server: a friend already here keeps playing, new ones need it back
+        // Lost the introduction server: friends already here keep playing, new ones need it back
         if (peer === net.peer && net.role === 'host') { try { peer.reconnect(); } catch (e) { /* ignore */ } }
     });
     peer.on('error', e => {
@@ -4708,17 +4853,16 @@ function openRoom(Peer, attempt) {
 }
 
 function acceptGuest(conn) {
-    if (net.conn) {
-        // Room for one friend at a time
-        conn.on('open', () => { try { conn.send({ t: 'full' }); } catch (e) { /* ignore */ } setTimeout(() => conn.close(), 500); });
+    if (others.size + net.pending.size >= MAX_GUESTS) {
+        conn.on('open', () => { sendOn(conn, { t: 'full' }); setTimeout(() => { try { conn.close(); } catch (e) { /* ignore */ } }, 500); });
         return;
     }
-    net.conn = conn;
-    bindConn(conn);
-    clearTimeout(net.helloTimer);
-    net.helloTimer = setTimeout(() => {
-        if (net.conn === conn && !net.connected) { net.conn = null; try { conn.close(); } catch (e) { /* ignore */ } }
-    }, 15000);
+    const o = makeOther(-1, '');
+    o.conn = conn;
+    net.pending.add(o);
+    bindConn(conn, o);
+    // A link that never says hello is dropped, so it does not hold a place
+    o.helloTimer = setTimeout(() => { if (net.pending.has(o)) dropGuest(o); }, 15000);
 }
 
 async function joinGame(raw) {
@@ -4733,7 +4877,7 @@ async function joinGame(raw) {
     if (!net.joining) return;
     save(); // the own world is safe in this browser while visiting
     let peer;
-    try { peer = new Peer(); } catch (e) { failNet('Этот браузер не поддерживает игру вдвоём'); return; }
+    try { peer = new Peer(); } catch (e) { failNet('Этот браузер не поддерживает игру по сети'); return; }
     net.peer = peer;
     net.joinTimer = setTimeout(() => {
         if (peer === net.peer && net.joining) failNet('Не удалось подключиться. Проверьте код и попробуйте ещё раз');
@@ -4742,7 +4886,7 @@ async function joinGame(raw) {
         if (peer !== net.peer) return;
         const conn = peer.connect(ROOM_PREFIX + code, { reliable: true });
         net.conn = conn;
-        bindConn(conn);
+        bindConn(conn, null);
         conn.on('open', () => {
             if (conn === net.conn) conn.send({ t: 'hello', v: NET_VERSION, pid: me().id, name: myName() });
         });
@@ -4770,8 +4914,7 @@ function leaveGame() {
         netSend({ t: 'bye' });
         destroyPeer();
         net.role = null; net.connected = false;
-        removeAvatar();
-        remote.alive = false; remote.tp = null;
+        clearOthers();
         setCoopStatus('Мир закрыт для друзей');
         updateCoopUI();
     }
@@ -5437,6 +5580,7 @@ const joinBtn = document.getElementById('join-btn');
 const coopStatus = document.getElementById('coop-status');
 const coopLeave = document.getElementById('coop-leave');
 const coopBack = document.getElementById('coop-back');
+const coopPlayers = document.getElementById('coop-players');
 
 function setCoopStatus(text, error) {
     coopStatus.textContent = text || '';
@@ -5463,20 +5607,42 @@ function closeCoop() {
     overlayNote.hidden = menuMode !== 'title';
 }
 
+const playersWord = n => n < 5 ? 'игрока' : 'игроков';
+// Everyone in the room, with the colour of their shirt
+function renderPlayers() {
+    coopPlayers.innerHTML = '';
+    coopPlayers.hidden = !net.connected;
+    if (!net.connected) return;
+    const list = [[net.myN, myName(), true], ...[...others.values()].map(o => [o.n, o.name, false])].sort((a, b) => a[0] - b[0]);
+    for (const [n, name, mine] of list) {
+        const li = document.createElement('li');
+        const dot = document.createElement('i');
+        dot.style.background = '#' + SHIRTS[n % SHIRTS.length].toString(16).padStart(6, '0');
+        const tag = document.createElement('small');
+        tag.textContent = [n === 0 ? 'хозяин' : '', mine ? 'вы' : ''].filter(Boolean).join(', ');
+        const nm = document.createElement('span');
+        nm.textContent = name;
+        li.append(dot, nm, tag);
+        coopPlayers.append(li);
+    }
+}
+
 function updateCoopUI() {
     const host = net.role === 'host', guest = net.role === 'guest';
-    coopBtn.textContent = net.connected ? `Игра вдвоём · ${remote.name}` : host ? `Игра вдвоём · комната ${net.code || '…'}` : 'Игра вдвоём';
+    const count = others.size + 1;
+    coopBtn.textContent = net.connected ? `Игра с друзьями · ${count} ${playersWord(count)}` : host ? `Игра с друзьями · комната ${net.code || '…'}` : 'Игра с друзьями';
     coopBtn.className = 'wide' + (net.connected || host ? ' live' : '');
     hostCard.hidden = guest || !!net.joining;
     joinCard.hidden = host || guest;
     roomCodeEl.hidden = !(host && net.code);
     roomCodeEl.textContent = net.code;
-    hostBtn.textContent = host ? 'Закрыть мир для друга' : 'Открыть мир для друга';
+    hostBtn.textContent = host ? 'Закрыть мир для друзей' : 'Открыть мир для друзей';
     hostBtn.className = host ? '' : 'primary';
     joinBtn.textContent = net.joining ? 'Отменить' : 'Войти';
     joinCode.disabled = !!net.joining;
     coopLeave.hidden = !guest;
     coopName.disabled = !!net.role || !!net.joining;
+    renderPlayers();
 }
 
 coopBtn.addEventListener('click', openCoop);
@@ -5994,7 +6160,7 @@ function frame(now) {
             `${fps} к/с · x ${p.x.toFixed(0)} y ${p.y.toFixed(0)} z ${p.z.toFixed(0)} · ` +
             `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}` +
             (player.fly ? ' · полёт' : '') +
-            (net.connected ? ` · вдвоём с ${remote.name}` : net.role === 'host' ? ` · комната ${net.code}` : '');
+            (net.connected ? ` · ${others.size + 1} ${playersWord(others.size + 1)}` : net.role === 'host' ? ` · комната ${net.code}` : '');
     }
     requestAnimationFrame(frame);
 }
